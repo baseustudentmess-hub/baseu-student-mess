@@ -46,12 +46,16 @@ describe('BASE University financial rules (integer paise)', () => {
 });
 
 describe('University email domain validation', () => {
-  it('accepts confirmed @base.ac.in emails and rejects personal or unapproved domains', () => {
-    expect(isValidUniversityEmail('ananya.deshmukh@base.ac.in')).toBe(true);
-    expect(isValidUniversityEmail('  Student.01@BASE.AC.IN  ')).toBe(true);
-    expect(isValidUniversityEmail('student@gmail.com')).toBe(false);
-    expect(isValidUniversityEmail('student@baseuniversity.edu.in')).toBe(false);
-    expect(isValidUniversityEmail('bad-email')).toBe(false);
+  it('enforces configured domains when provided and allows any valid email when unconfirmed/empty', () => {
+    expect(isValidUniversityEmail('ananya.deshmukh@base.ac.in', ['base.ac.in'])).toBe(true);
+    expect(isValidUniversityEmail('  Student.01@BASE.AC.IN  ', ['base.ac.in'])).toBe(true);
+    expect(isValidUniversityEmail('student@gmail.com', ['base.ac.in'])).toBe(false);
+    expect(isValidUniversityEmail('student@baseuniversity.edu.in', ['base.ac.in'])).toBe(false);
+    expect(isValidUniversityEmail('bad-email', ['base.ac.in'])).toBe(false);
+
+    // When official university domain list is empty/unconfirmed, accept any syntactically valid email
+    expect(isValidUniversityEmail('student@gmail.com', [])).toBe(true);
+    expect(isValidUniversityEmail('bad-email', [])).toBe(false);
   });
 
   it('supports configurable domain lists', () => {

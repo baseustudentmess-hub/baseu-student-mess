@@ -17,11 +17,12 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { Button, Input, Select } from '../design-system';
+import { Button, Input, Select, StatusBadge } from '../design-system';
 import { signInWithPortalCredentials } from '../services/authService';
 import {
   acceptStudentInvitation,
   activateStudentAccount,
+  checkRegistrationStatus,
   resendStudentVerificationEmail,
   submitApplicationCorrection,
   submitSelfRegistration,
@@ -35,6 +36,8 @@ import {
 import type {
   AuthSession,
   EmailDeliveryResult,
+  PublicBatchOption,
+  RegistrationRequestStatus,
   StudentRegistrationRequestRecord,
 } from '../types/portal';
 
@@ -124,12 +127,14 @@ const EmailDeliveryNotice: React.FC<{
 
 interface RegisterViewProps {
   approvedDomains: string[];
+  publicBatches?: PublicBatchOption[];
   configured: boolean;
   onNavigate: (path: string) => void;
 }
 
 export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
   approvedDomains,
+  publicBatches = [],
   configured,
   onNavigate,
 }) => {
@@ -139,7 +144,12 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
   const [programmeChoice, setProgrammeChoice] = useState(PROGRAMMES[0]);
   const [customProgramme, setCustomProgramme] = useState('');
   const [academicYear, setAcademicYear] = useState(ACADEMIC_YEARS[0]);
+  const [batchId, setBatchId] = useState('');
+  const [customBatchName, setCustomBatchName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -159,6 +169,9 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
     e.preventDefault();
     setSubmitError(null);
 
+    const selectedBatch = publicBatches.find((b) => b.id === batchId);
+    const resolvedBatchName = selectedBatch?.batch_name || customBatchName.trim();
+
     const validation = validateSelfRegistrationInput(
       {
         fullName,
@@ -166,7 +179,11 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
         universityEmail,
         programme: effectiveProgramme,
         academicYear,
+        batchId: batchId || undefined,
+        batchName: resolvedBatchName || undefined,
         mobileNumber,
+        password,
+        confirmPassword,
       },
       approvedDomains
     );
@@ -185,7 +202,11 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
         universityEmail,
         programme: effectiveProgramme,
         academicYear,
+        batchId: batchId || undefined,
+        batchName: resolvedBatchName || undefined,
         mobileNumber,
+        password,
+        confirmPassword,
       });
       setSubmittedState({
         email: universityEmail.trim().toLowerCase(),
@@ -295,6 +316,13 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
           >
             Resend Verification Email
           </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => onNavigate('/registration-status')}
+          >
+            Check Application Status
+          </Button>
           <Button type="button" variant="primary" onClick={() => onNavigate('/')}>
             Return to Sign In
           </Button>
@@ -318,8 +346,7 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
         Create student account
       </h2>
       <p className="mt-2 text-sm text-[#5F6B78] leading-relaxed">
-        Submit your university details for verification. No password is created
-        until committee approval.
+        Submit your details for verification by Student-Run Mess Committee, BASEU. Your account remains locked until administrator approval.
       </p>
 
       {submitError && (
@@ -376,9 +403,13 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
         </div>
 
         <Input
-          label="University Email Address *"
+          label="Email Address *"
           type="email"
-          placeholder={`name.surname@${approvedDomains[0]}`}
+          placeholder={
+            approvedDomains.length > 0
+              ? `name.surname@${approvedDomains[0]}`
+              : 'student@university.edu'
+          }
           value={universityEmail}
           onChange={(e) => {
             setUniversityEmail(e.target.value);
@@ -389,11 +420,36 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
           error={errors.universityEmail}
           helperText={
             !errors.universityEmail
-              ? `Approved institutional domain(s): @${approvedDomains.join(', @')}`
+              ? approvedDomains.length > 0
+                ? `Approved institutional domain(s): @${approvedDomains.join(', @')}`
+                : 'Use your active institutional or personal email address.'
               : undefined
           }
           leftIcon={<Mail className="w-4 h-4" />}
         />
+
+        {publicBatches.length > 0 ? (
+          <Select
+            label="Batch"
+            value={batchId}
+            onChange={(e) => setBatchId(e.target.value)}
+          >
+            <option value="">Select your batch (optional)</option>
+            {publicBatches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.batch_code} — {b.batch_name}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Input
+            label="Batch (Optional)"
+            placeholder="e.g., 2025-30 PGE / Batch A"
+            value={customBatchName}
+            onChange={(e) => setCustomBatchName(e.target.value)}
+            leftIcon={<GraduationCap className="w-4 h-4" />}
+          />
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Select
@@ -442,6 +498,46 @@ export const SelfRegistrationView: React.FC<RegisterViewProps> = ({
             leftIcon={<BookOpen className="w-4 h-4" />}
           />
         )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Input
+            label="Create Password *"
+            type={showPassword ? 'text' : 'password'}
+            placeholder="Min 10 chars (upper, lower, digit)"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (errors.password) setErrors((p) => ({ ...p, password: '' }));
+            }}
+            leftIcon={<Lock className="w-4 h-4" />}
+            rightElement={
+              <button
+                type="button"
+                onClick={() => setShowPassword((p) => !p)}
+                className="p-1.5 rounded-lg text-[#5F6B78] hover:text-[#142238] cursor-pointer"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
+            }
+          />
+          <Input
+            label="Confirm Password *"
+            type={showPassword ? 'text' : 'password'}
+            placeholder="Re-enter password"
+            value={confirmPassword}
+            onChange={(e) => {
+              setConfirmPassword(e.target.value);
+              if (errors.password) setErrors((p) => ({ ...p, password: '' }));
+            }}
+            error={errors.password}
+            leftIcon={<Lock className="w-4 h-4" />}
+          />
+        </div>
 
         <Button
           type="submit"
@@ -1249,6 +1345,172 @@ export const ActivateAccountView: React.FC<{
             </Button>
           </form>
         </>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 6. Check Registration Application Status
+// ---------------------------------------------------------------------------
+
+const STATUS_DISPLAY_MAP: Record<
+  RegistrationRequestStatus,
+  { tone: 'pending' | 'approved' | 'rejected' | 'posted' | 'demo'; label: string }
+> = {
+  pending_email_verification: { tone: 'pending', label: 'Pending Verification' },
+  pending_admin_approval: { tone: 'pending', label: 'Pending Approval' },
+  correction_requested: { tone: 'demo', label: 'Correction Requested' },
+  approved_pending_activation: { tone: 'posted', label: 'Approved · Awaiting Activation' },
+  active: { tone: 'approved', label: 'Approved & Active' },
+  rejected: { tone: 'rejected', label: 'Rejected' },
+};
+
+export const RegistrationStatusLookupView: React.FC<{
+  configured: boolean;
+  onNavigate: (path: string) => void;
+}> = ({ configured, onNavigate }) => {
+  const [registrationNumber, setRegistrationNumber] = useState('');
+  const [universityEmail, setUniversityEmail] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<Awaited<
+    ReturnType<typeof checkRegistrationStatus>
+  >['application'] | null>(null);
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResult(null);
+    if (registrationNumber.trim().length < 3 || !universityEmail.includes('@')) {
+      setError('Enter both your registration number and registered email address.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await checkRegistrationStatus({
+        registrationNumber,
+        universityEmail,
+      });
+      setResult(res.application);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to retrieve application status.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <button
+        type="button"
+        onClick={() => onNavigate('/')}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#34465D] hover:text-[#142238] cursor-pointer"
+      >
+        <ArrowLeft className="w-3.5 h-3.5" />
+        Back to Student Login
+      </button>
+
+      <div>
+        <h2 className="font-editorial text-3xl font-medium text-[#142238] tracking-[-0.02em]">
+          Check registration status
+        </h2>
+        <p className="mt-2 text-sm text-[#5F6B78] leading-relaxed">
+          Verify whether your Student-Run Mess Committee, BASEU account request is pending verification, approved, or requires correction.
+        </p>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl bg-[#FDF2F1] border border-[#9E342D]/25 px-4 py-3 text-xs text-[#9E342D] font-medium"
+        >
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleLookup} noValidate className="space-y-4">
+        <Input
+          label="University Registration No. *"
+          placeholder="e.g., 24BASE001"
+          value={registrationNumber}
+          onChange={(e) => setRegistrationNumber(e.target.value)}
+          leftIcon={<Hash className="w-4 h-4" />}
+        />
+        <Input
+          label="Registered Email Address *"
+          type="email"
+          placeholder="Your registration email"
+          value={universityEmail}
+          onChange={(e) => setUniversityEmail(e.target.value)}
+          leftIcon={<Mail className="w-4 h-4" />}
+        />
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          fullWidth
+          loading={loading}
+          disabled={!configured}
+        >
+          Check Application Status
+        </Button>
+      </form>
+
+      {result && (
+        <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/12 p-4 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#142238] text-sm">
+              {result.full_name}
+            </span>
+            <StatusBadge
+              tone={STATUS_DISPLAY_MAP[result.status].tone}
+              label={STATUS_DISPLAY_MAP[result.status].label}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-[#5F6B78]">
+            <p>
+              Reg No:{' '}
+              <span className="font-mono font-semibold text-[#142238]">
+                {result.registration_number}
+              </span>
+            </p>
+            <p>
+              Batch:{' '}
+              <span className="font-medium text-[#142238]">
+                {result.batch_name ?? 'Standard'}
+              </span>
+            </p>
+            <p className="col-span-2">
+              Programme: {result.programme} ({result.academic_year})
+            </p>
+          </div>
+          {result.status === 'rejected' && result.rejection_reason && (
+            <div className="rounded-lg bg-[#FDF2F1] border border-[#9E342D]/20 p-2.5 text-[#9E342D]">
+              <strong>Rejection Reason:</strong> {result.rejection_reason}
+            </div>
+          )}
+          {result.status === 'correction_requested' && result.correction_message && (
+            <div className="rounded-lg bg-[#F9F3E6] border border-[#C8AD7F]/40 p-2.5 text-[#6F5524]">
+              <strong>Committee Note:</strong> {result.correction_message}
+            </div>
+          )}
+          {result.status === 'active' && (
+            <Button
+              type="button"
+              variant="approve"
+              size="sm"
+              fullWidth
+              onClick={() => onNavigate('/')}
+            >
+              Sign In to Student Portal
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

@@ -4,32 +4,36 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
+  buildValidatedPortalUrl,
+  getCorsHeaders,
+  requireTrustedPortalAppUrl,
+} from '../_shared/cors.ts';
+import {
   dispatchOnboardingEmail,
   generateSecureToken,
   sha256Hex,
 } from '../_shared/email.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
-
-function jsonResponse(body: unknown, status = 200) {
+function jsonResponse(
+  body: unknown,
+  corsHeaders: Record<string, string>,
+  status = 200
+) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 }
 
-function getAppOrigin(req: Request, bodyOrigin?: string): string {
-  const configured = Deno.env.get('PORTAL_APP_URL')?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
-  const origin = bodyOrigin?.trim() || req.headers.get('origin') || '';
-  return origin.replace(/\/+$/, '');
+function getCurrentIstMonth(): string {
+  const nowIst = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })
+  );
+  return `${nowIst.getFullYear()}-${String(nowIst.getMonth() + 1).padStart(2, '0')}-01`;
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -40,12 +44,12 @@ Deno.serve(async (req) => {
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 
     if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
-      return jsonResponse({ error: 'Server Supabase configuration missing.' }, 500);
+      return jsonResponse({ error: 'Server Supabase configuration missing.' }, corsHeaders, 500);
     }
 
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
-      return jsonResponse({ error: 'Missing Authorization header.' }, 401);
+      return jsonResponse({ error: 'Missing Authorization header.' }, corsHeaders, 401);
     }
 
     const callerClient = createClient(supabaseUrl, supabaseAnonKey, {
@@ -57,7 +61,7 @@ Deno.serve(async (req) => {
     } = await callerClient.auth.getUser();
 
     if (callerAuthErr || !callerUser) {
-      return jsonResponse({ error: 'Invalid or expired session.' }, 401);
+      return jsonResponse({ error: 'Invalid or expired session.' }, corsHeaders, 401);
     }
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -77,16 +81,13 @@ Deno.serve(async (req) => {
     ) {
       return jsonResponse(
         { error: 'Forbidden: active administrator role required.' },
+        corsHeaders,
         403
       );
     }
 
     const body = (await req.json()) as Record<string, unknown>;
     const action = String(body.action ?? '');
-    const appOrigin = getAppOrigin(
-      req,
-      typeof body.appOrigin === 'string' ? body.appOrigin : undefined
-    );
 
     const { data: settings } = await adminClient
       .from('portal_settings')
@@ -94,9 +95,17 @@ Deno.serve(async (req) => {
       .eq('id', 1)
       .single();
 
-    const approvedDomains: string[] = settings?.approved_email_domains ?? ['base.ac.in'];
+    const approvedDomains: string[] = Array.isArray(settings?.approved_email_domains)
+      ? settings.approved_email_domains.filter((d: string) => Boolean(d?.trim()))
+      : [];
     const activationExpiryHours = Number(settings?.activation_expiry_hours ?? 48);
     const invitationExpiryDays = Number(settings?.invitation_expiry_days ?? 7);
+
+    // Fail closed if PORTAL_APP_URL is unset for actions that emit verification/activation URLs
+    const trustedOrigin =
+      action === 'cancel_invitation' || action === 'reject_registration'
+        ? Deno.env.get('PORTAL_APP_URL')?.trim() || ''
+        : requireTrustedPortalAppUrl();
 
     // ------------------------------------------------------------------------
     // 1. Create Invitation
@@ -111,6 +120,8 @@ Deno.serve(async (req) => {
         .toLowerCase();
       const programme = String(body.programme ?? '').trim() || null;
       const academicYear = String(body.academicYear ?? '').trim() || null;
+      const batchId = String(body.batchId ?? '').trim() || null;
+      let batchName = String(body.batchName ?? '').trim() || null;
 
       if (
         studentName.length < 2 ||
@@ -119,18 +130,31 @@ Deno.serve(async (req) => {
       ) {
         return jsonResponse(
           { error: 'Student name, registration number, and valid email are required.' },
+          corsHeaders,
           400
         );
       }
 
+      if (batchId) {
+        const { data: batchRow } = await adminClient
+          .from('batches')
+          .select('id, name')
+          .eq('id', batchId)
+          .maybeSingle();
+        if (batchRow?.name) {
+          batchName = batchRow.name;
+        }
+      }
+
       const emailDomain = universityEmail.split('@')[1] ?? '';
-      if (!approvedDomains.includes(emailDomain)) {
+      if (approvedDomains.length > 0 && !approvedDomains.includes(emailDomain)) {
         return jsonResponse(
           {
             error: `Email domain @${emailDomain} is not in approved domains (${approvedDomains.join(
               ', '
             )}).`,
           },
+          corsHeaders,
           400
         );
       }
@@ -145,7 +169,7 @@ Deno.serve(async (req) => {
         }
       );
       if (allowedRate === false) {
-        return jsonResponse({ error: 'Invitation rate limit reached.' }, 429);
+        return jsonResponse({ error: 'Invitation rate limit reached.' }, corsHeaders, 429);
       }
 
       // Check existing profiles or active applications
@@ -176,6 +200,7 @@ Deno.serve(async (req) => {
             error:
               'A student profile or active registration request already exists for this email or registration number.',
           },
+          corsHeaders,
           409
         );
       }
@@ -194,6 +219,8 @@ Deno.serve(async (req) => {
           university_email: universityEmail,
           programme,
           academic_year: academicYear,
+          batch_id: batchId,
+          batch_name: batchName,
           invitation_token_hash: tokenHash,
           status: 'pending',
           invited_by: callerUser.id,
@@ -210,6 +237,7 @@ Deno.serve(async (req) => {
                 ? 'An active invitation already exists for this email or registration number.'
                 : invErr?.message ?? 'Could not create invitation.',
           },
+          corsHeaders,
           409
         );
       }
@@ -219,10 +247,12 @@ Deno.serve(async (req) => {
         action: 'create_student_invitation',
         target_table: 'student_invitations',
         target_id: inv.id,
-        metadata: { registration_number: registrationNumber, university_email: universityEmail },
+        metadata: { registration_number: registrationNumber, university_email: universityEmail, batch_name: batchName },
       });
 
-      const inviteUrl = `${appOrigin}/accept-invitation?token=${rawToken}`;
+      const inviteUrl = buildValidatedPortalUrl(trustedOrigin, '/accept-invitation', {
+        token: rawToken,
+      });
       const emailDelivery = await dispatchOnboardingEmail({
         adminClient,
         recipientEmail: universityEmail,
@@ -236,7 +266,7 @@ Deno.serve(async (req) => {
         },
       });
 
-      return jsonResponse({ ok: true, invitation: inv, emailDelivery });
+      return jsonResponse({ ok: true, invitation: inv, emailDelivery }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
@@ -253,6 +283,7 @@ Deno.serve(async (req) => {
       if (!inv || inv.status === 'accepted' || inv.status === 'cancelled') {
         return jsonResponse(
           { error: 'Only pending or expired invitations can be resent.' },
+          corsHeaders,
           400
         );
       }
@@ -290,12 +321,14 @@ Deno.serve(async (req) => {
         vars: {
           studentName: inv.student_name,
           registrationNumber: inv.registration_number,
-          actionUrl: `${appOrigin}/accept-invitation?token=${rawToken}`,
+          actionUrl: buildValidatedPortalUrl(trustedOrigin, '/accept-invitation', {
+            token: rawToken,
+          }),
           expiryHoursOrDays: `${invitationExpiryDays} days`,
         },
       });
 
-      return jsonResponse({ ok: true, invitation: updated, emailDelivery });
+      return jsonResponse({ ok: true, invitation: updated, emailDelivery }, corsHeaders);
     }
 
     if (action === 'cancel_invitation') {
@@ -309,6 +342,7 @@ Deno.serve(async (req) => {
       if (!inv || inv.status !== 'pending') {
         return jsonResponse(
           { error: 'Only unused pending invitations can be cancelled.' },
+          corsHeaders,
           400
         );
       }
@@ -326,11 +360,14 @@ Deno.serve(async (req) => {
         metadata: { registration_number: inv.registration_number },
       });
 
-      return jsonResponse({ ok: true });
+      return jsonResponse({ ok: true }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
-    // 3. Approve Registration -> Generates Single-Use Activation Link
+    // 3. Approve Registration
+    //    - If student set password at self-registration (user_id + has_password_set),
+    //      activate profile & Auth user immediately.
+    //    - Otherwise issue single-use /activate-account token.
     // ------------------------------------------------------------------------
     if (action === 'approve_registration') {
       const requestId = String(body.requestId ?? '');
@@ -342,6 +379,7 @@ Deno.serve(async (req) => {
             error:
               'Explicit confirmation ("Have you verified this student\'s university registration details?") is required.',
           },
+          corsHeaders,
           400
         );
       }
@@ -356,10 +394,90 @@ Deno.serve(async (req) => {
         return jsonResponse(
           {
             error:
-              'Only email-verified applications in Pending Approval can be approved.',
+              'Only verified applications in Pending Approval can be approved.',
           },
+          corsHeaders,
           409
         );
+      }
+
+      if (reqRow.user_id && reqRow.has_password_set) {
+        await adminClient.auth.admin.updateUserById(reqRow.user_id, {
+          email_confirm: true,
+        });
+
+        await adminClient
+          .from('profiles')
+          .update({
+            account_status: 'active',
+            batch_id: reqRow.batch_id ?? null,
+          })
+          .eq('id', reqRow.user_id);
+
+        await adminClient.rpc('ensure_student_monthly_account', {
+          p_student_id: reqRow.user_id,
+          p_billing_month: getCurrentIstMonth(),
+        });
+
+        const { data: updated, error: updErr } = await adminClient
+          .from('student_registration_requests')
+          .update({
+            status: 'active',
+            verification_confirmed: true,
+            reviewed_by: callerUser.id,
+            reviewed_at: new Date().toISOString(),
+            activated_at: new Date().toISOString(),
+            activation_token_hash: null,
+            activation_expires_at: null,
+            rejection_reason: null,
+          })
+          .eq('id', reqRow.id)
+          .eq('status', 'pending_admin_approval')
+          .select('*')
+          .single();
+
+        if (updErr || !updated) {
+          return jsonResponse(
+            { error: updErr?.message ?? 'Approval could not be completed.' },
+            corsHeaders,
+            409
+          );
+        }
+
+        await adminClient.from('registration_status_history').insert({
+          request_id: reqRow.id,
+          previous_status: 'pending_admin_approval',
+          new_status: 'active',
+          actor_type: 'admin',
+          actor_id: callerUser.id,
+          note: 'University registration details verified and approved; pre-created account activated.',
+        });
+
+        await adminClient.from('admin_audit_logs').insert({
+          acting_admin_id: callerUser.id,
+          action: 'approve_student_registration',
+          target_table: 'student_registration_requests',
+          target_id: reqRow.id,
+          metadata: {
+            registration_number: reqRow.registration_number,
+            university_email: reqRow.university_email,
+            activated_immediately: true,
+          },
+        });
+
+        const emailDelivery = await dispatchOnboardingEmail({
+          adminClient,
+          recipientEmail: reqRow.university_email,
+          templateName: 'account_activated',
+          relatedEntityId: reqRow.id,
+          vars: {
+            studentName: reqRow.full_name,
+            registrationNumber: reqRow.registration_number,
+            actionUrl: buildValidatedPortalUrl(trustedOrigin, '/'),
+          },
+        });
+
+        return jsonResponse({ ok: true, application: updated, emailDelivery }, corsHeaders);
       }
 
       const rawActivationToken = generateSecureToken();
@@ -387,6 +505,7 @@ Deno.serve(async (req) => {
       if (updErr || !updated) {
         return jsonResponse(
           { error: updErr?.message ?? 'Approval could not be completed.' },
+          corsHeaders,
           409
         );
       }
@@ -412,7 +531,9 @@ Deno.serve(async (req) => {
         },
       });
 
-      const activationUrl = `${appOrigin}/activate-account?token=${rawActivationToken}`;
+      const activationUrl = buildValidatedPortalUrl(trustedOrigin, '/activate-account', {
+        token: rawActivationToken,
+      });
       const emailDelivery = await dispatchOnboardingEmail({
         adminClient,
         recipientEmail: reqRow.university_email,
@@ -426,7 +547,7 @@ Deno.serve(async (req) => {
         },
       });
 
-      return jsonResponse({ ok: true, application: updated, emailDelivery });
+      return jsonResponse({ ok: true, application: updated, emailDelivery }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
@@ -446,6 +567,7 @@ Deno.serve(async (req) => {
             error:
               'Activation links can only be regenerated for approved applications awaiting activation.',
           },
+          corsHeaders,
           400
         );
       }
@@ -489,12 +611,14 @@ Deno.serve(async (req) => {
         vars: {
           studentName: reqRow.full_name,
           registrationNumber: reqRow.registration_number,
-          actionUrl: `${appOrigin}/activate-account?token=${rawToken}`,
+          actionUrl: buildValidatedPortalUrl(trustedOrigin, '/activate-account', {
+            token: rawToken,
+          }),
           expiryHoursOrDays: `${activationExpiryHours} hours`,
         },
       });
 
-      return jsonResponse({ ok: true, emailDelivery });
+      return jsonResponse({ ok: true, emailDelivery }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
@@ -507,6 +631,7 @@ Deno.serve(async (req) => {
       if (rejectionReason.length < 3) {
         return jsonResponse(
           { error: 'A rejection reason (minimum 3 characters) is required.' },
+          corsHeaders,
           400
         );
       }
@@ -520,8 +645,16 @@ Deno.serve(async (req) => {
       if (!reqRow || reqRow.status === 'active' || reqRow.status === 'rejected') {
         return jsonResponse(
           { error: 'This application cannot be rejected in its current state.' },
+          corsHeaders,
           409
         );
+      }
+
+      if (reqRow.user_id) {
+        await adminClient
+          .from('profiles')
+          .update({ account_status: 'deactivated' })
+          .eq('id', reqRow.user_id);
       }
 
       const { data: updated, error: updErr } = await adminClient
@@ -540,7 +673,7 @@ Deno.serve(async (req) => {
         .single();
 
       if (updErr || !updated) {
-        return jsonResponse({ error: updErr?.message ?? 'Rejection failed.' }, 400);
+        return jsonResponse({ error: updErr?.message ?? 'Rejection failed.' }, corsHeaders, 400);
       }
 
       await adminClient.from('registration_status_history').insert({
@@ -575,7 +708,7 @@ Deno.serve(async (req) => {
         },
       });
 
-      return jsonResponse({ ok: true, application: updated, emailDelivery });
+      return jsonResponse({ ok: true, application: updated, emailDelivery }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
@@ -588,6 +721,7 @@ Deno.serve(async (req) => {
       if (correctionMessage.length < 3) {
         return jsonResponse(
           { error: 'A correction message (minimum 3 characters) is required.' },
+          corsHeaders,
           400
         );
       }
@@ -604,6 +738,7 @@ Deno.serve(async (req) => {
             error:
               'Corrections can only be requested for applications in Pending Approval.',
           },
+          corsHeaders,
           409
         );
       }
@@ -629,7 +764,7 @@ Deno.serve(async (req) => {
         .single();
 
       if (updErr || !updated) {
-        return jsonResponse({ error: updErr?.message ?? 'Update failed.' }, 400);
+        return jsonResponse({ error: updErr?.message ?? 'Update failed.' }, corsHeaders, 400);
       }
 
       await adminClient.from('registration_status_history').insert({
@@ -661,11 +796,13 @@ Deno.serve(async (req) => {
           studentName: reqRow.full_name,
           registrationNumber: reqRow.registration_number,
           reasonOrMessage: correctionMessage,
-          actionUrl: `${appOrigin}/correct-application?token=${rawToken}`,
+          actionUrl: buildValidatedPortalUrl(trustedOrigin, '/correct-application', {
+            token: rawToken,
+          }),
         },
       });
 
-      return jsonResponse({ ok: true, application: updated, emailDelivery });
+      return jsonResponse({ ok: true, application: updated, emailDelivery }, corsHeaders);
     }
 
     // ------------------------------------------------------------------------
@@ -682,6 +819,7 @@ Deno.serve(async (req) => {
       if (!reqRow || reqRow.status !== 'pending_email_verification') {
         return jsonResponse(
           { error: 'Verification email is only applicable for Pending Verification.' },
+          corsHeaders,
           400
         );
       }
@@ -706,20 +844,23 @@ Deno.serve(async (req) => {
         vars: {
           studentName: reqRow.full_name,
           registrationNumber: reqRow.registration_number,
-          actionUrl: `${appOrigin}/verify-email?token=${rawToken}`,
+          actionUrl: buildValidatedPortalUrl(trustedOrigin, '/verify-email', {
+            token: rawToken,
+          }),
           expiryHoursOrDays: '24 hours',
         },
       });
 
-      return jsonResponse({ ok: true, emailDelivery });
+      return jsonResponse({ ok: true, emailDelivery }, corsHeaders);
     }
 
-    return jsonResponse({ error: `Unsupported admin action: ${action}` }, 400);
+    return jsonResponse({ error: `Unsupported admin action: ${action}` }, corsHeaders, 400);
   } catch (err) {
     return jsonResponse(
       {
         error: err instanceof Error ? err.message : 'Unexpected server error.',
       },
+      corsHeaders,
       500
     );
   }

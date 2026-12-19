@@ -890,6 +890,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <AdminStudentAccountsView
                     students={students}
+                    auditLogs={auditLogs}
                     onRefresh={loadAdminData}
                   />
                 </motion.div>

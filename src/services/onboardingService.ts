@@ -18,7 +18,11 @@ export interface SelfRegistrationInput {
   universityEmail: string;
   programme: string;
   academicYear: string;
+  batchId?: string;
+  batchName?: string;
   mobileNumber?: string;
+  password?: string;
+  confirmPassword?: string;
 }
 
 export interface ValidationResult {
@@ -71,11 +75,14 @@ export function validateSelfRegistrationInput(
   }
 
   if (!email) {
-    errors.universityEmail = 'University email address is required.';
+    errors.universityEmail = 'Email address is required.';
   } else if (!isValidUniversityEmail(email, allowedDomains)) {
-    errors.universityEmail = `Only approved university email domains (${allowedDomains
-      .map((d) => `@${d}`)
-      .join(', ')}) are accepted.`;
+    errors.universityEmail =
+      allowedDomains.length > 0
+        ? `Only approved institutional email domains (${allowedDomains
+            .map((d) => `@${d}`)
+            .join(', ')}) are accepted.`
+        : 'Enter a valid email address.';
   }
 
   if (programme.length < 2) {
@@ -88,6 +95,15 @@ export function validateSelfRegistrationInput(
 
   if (mobile && !/^[0-9+\-\s()]{8,16}$/.test(mobile)) {
     errors.mobileNumber = 'Enter a valid 10-digit mobile number or leave blank.';
+  }
+
+  if (typeof input.password === 'string' || typeof input.confirmPassword === 'string') {
+    const pw = input.password ?? '';
+    const confirmPw = input.confirmPassword ?? '';
+    const pwCheck = validatePasswordStrength(pw, confirmPw);
+    if (!pwCheck.valid && pwCheck.error) {
+      errors.password = pwCheck.error;
+    }
   }
 
   return {
@@ -178,7 +194,36 @@ export async function submitSelfRegistration(
     universityEmail: input.universityEmail.trim().toLowerCase(),
     programme: input.programme.trim(),
     academicYear: input.academicYear.trim(),
+    batchId: input.batchId?.trim() || null,
+    batchName: input.batchName?.trim() || null,
     mobileNumber: input.mobileNumber?.trim() || null,
+    ...(input.password ? { password: input.password } : {}),
+  });
+}
+
+export async function checkRegistrationStatus(params: {
+  registrationNumber: string;
+  universityEmail: string;
+}): Promise<{
+  ok: boolean;
+  application: {
+    full_name: string;
+    registration_number: string;
+    programme: string;
+    academic_year: string;
+    batch_name: string | null;
+    status: RegistrationRequestStatus;
+    rejection_reason: string | null;
+    correction_message: string | null;
+    has_password_set?: boolean;
+    created_at: string;
+    reviewed_at: string | null;
+  };
+}> {
+  return invokeEdgeFunction('student-onboarding', {
+    action: 'check_status',
+    registrationNumber: params.registrationNumber.trim().toUpperCase(),
+    universityEmail: params.universityEmail.trim().toLowerCase(),
   });
 }
 
@@ -358,6 +403,8 @@ export async function createStudentInvitationAdmin(params: {
   universityEmail: string;
   programme?: string;
   academicYear?: string;
+  batchId?: string;
+  batchName?: string;
 }): Promise<{
   ok: boolean;
   invitation: StudentInvitationRecord;
@@ -370,6 +417,8 @@ export async function createStudentInvitationAdmin(params: {
     universityEmail: params.universityEmail.trim().toLowerCase(),
     programme: params.programme?.trim() || null,
     academicYear: params.academicYear?.trim() || null,
+    batchId: params.batchId?.trim() || null,
+    batchName: params.batchName?.trim() || null,
   });
 }
 

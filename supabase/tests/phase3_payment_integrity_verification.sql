@@ -20,6 +20,7 @@ VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- 1. Admin configures UPI settings and runs monthly billing twice (idempotency check)
+UPDATE public.portal_settings SET bank_qr_enabled = TRUE WHERE id = 1;
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true);
 SELECT set_config('request.jwt.claim.role', 'authenticated', true);

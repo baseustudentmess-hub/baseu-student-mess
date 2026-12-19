@@ -1,8 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { Eye, ShieldAlert, ShieldCheck, UserCheck, Users, UserX } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Edit3,
+  Eye,
+  History,
+  ShieldAlert,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  UserX,
+} from 'lucide-react';
 import {
   Button,
   EmptyState,
+  Input,
   Modal,
   ResponsiveTable,
   SearchInput,
@@ -13,13 +23,23 @@ import {
   type TableColumn,
 } from '../design-system';
 import { formatShortDate } from '../domain/finance';
-import { updateStudentAccountStatusAdmin } from '../services/adminService';
-import type { AccountStatus, ProfileRecord } from '../types/portal';
+import {
+  updateStudentAccountStatusAdmin,
+  updateStudentProfileAdmin,
+} from '../services/adminService';
+import { fetchPaymentCollectionMetadata } from '../services/paymentCollectionService';
+import type {
+  AccountStatus,
+  AdminAuditLogRecord,
+  BatchRecord,
+  ProfileRecord,
+} from '../types/portal';
 import { AdminMessRepRosterStrip } from './AdminMessRepRosterStrip';
 import { AdminStudentRepresentativePanel } from './AdminStudentRepresentativePanel';
 
 interface AdminStudentAccountsViewProps {
   students: ProfileRecord[];
+  auditLogs?: AdminAuditLogRecord[];
   onRefresh: () => Promise<void>;
 }
 
@@ -36,20 +56,110 @@ const ACCOUNT_STATUS_BADGE: Record<
 
 export const AdminStudentAccountsView: React.FC<
   AdminStudentAccountsViewProps
-> = ({ students, onRefresh }) => {
+> = ({ students, auditLogs = [], onRefresh }) => {
   const { showToast } = useToast();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
+  const [batchFilter, setBatchFilter] = useState<'all' | string>('all');
+  const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [detailStudent, setDetailStudent] = useState<ProfileRecord | null>(
     null
   );
+
+  // Edit / Correct student details modal state
+  const [editTarget, setEditTarget] = useState<ProfileRecord | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editRollNo, setEditRollNo] = useState('');
+  const [editProgram, setEditProgram] = useState('');
+  const [editAcademicYear, setEditAcademicYear] = useState('');
+  const [editHostelBlock, setEditHostelBlock] = useState('');
+  const [editMobile, setEditMobile] = useState('');
+  const [editBatchId, setEditBatchId] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
 
   const [statusTarget, setStatusTarget] = useState<{
     student: ProfileRecord;
     nextStatus: Extract<AccountStatus, 'active' | 'suspended' | 'deactivated'>;
   } | null>(null);
   const [statusSubmitting, setStatusSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchPaymentCollectionMetadata()
+      .then((meta) => {
+        if (active) setBatches(meta.batches);
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const batchMap = useMemo(
+    () => new Map(batches.map((b) => [b.id, b])),
+    [batches]
+  );
+
+  const studentActivityLogs = useMemo(
+    () =>
+      auditLogs.filter(
+        (l) =>
+          l.target_table === 'profiles' ||
+          l.target_table === 'student_registration_requests' ||
+          l.target_table === 'student_invitations' ||
+          l.target_table === 'mess_representatives'
+      ),
+    [auditLogs]
+  );
+
+  const openEditModal = (student: ProfileRecord) => {
+    setEditTarget(student);
+    setEditName(student.full_name);
+    setEditRollNo(student.student_roll_no ?? '');
+    setEditProgram(student.program ?? '');
+    setEditAcademicYear(student.academic_year ?? '');
+    setEditHostelBlock(student.hostel_block ?? '');
+    setEditMobile(student.mobile_number ?? '');
+    setEditBatchId(student.batch_id ?? '');
+  };
+
+  const handleSaveProfileEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setEditSaving(true);
+    try {
+      await updateStudentProfileAdmin({
+        studentId: editTarget.id,
+        fullName: editName,
+        studentRollNo: editRollNo,
+        program: editProgram,
+        academicYear: editAcademicYear,
+        hostelBlock: editHostelBlock,
+        mobileNumber: editMobile,
+        batchId: editBatchId || null,
+      });
+      setEditTarget(null);
+      setDetailStudent(null);
+      await onRefresh();
+      showToast({
+        tone: 'success',
+        title: 'Student profile updated',
+        description: `Updated records for ${editName.trim()} and logged to audit history.`,
+      });
+    } catch (err) {
+      showToast({
+        tone: 'warning',
+        title: 'Profile update failed',
+        description:
+          err instanceof Error ? err.message : 'Unable to save student changes.',
+      });
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const summary = useMemo(() => {
     return {
@@ -68,6 +178,11 @@ export const AdminStudentAccountsView: React.FC<
         statusFilter === 'all' ? true : s.account_status === statusFilter
       )
       .filter((s) => {
+        if (batchFilter === 'all') return true;
+        if (batchFilter === 'unassigned') return !s.batch_id;
+        return s.batch_id === batchFilter;
+      })
+      .filter((s) => {
         if (!q) return true;
         return (
           s.full_name.toLowerCase().includes(q) ||
@@ -75,7 +190,7 @@ export const AdminStudentAccountsView: React.FC<
           s.university_email.toLowerCase().includes(q)
         );
       });
-  }, [students, search, statusFilter]);
+  }, [students, search, statusFilter, batchFilter]);
 
   const handleConfirmStatusChange = async () => {
     if (!statusTarget) return;
@@ -129,16 +244,22 @@ export const AdminStudentAccountsView: React.FC<
     },
     {
       key: 'academic',
-      header: 'Programme & Year',
-      render: (row) => (
-        <div className="text-xs text-[#5F6B78]">
-          <p className="text-[#202A36]">{row.program ?? '—'}</p>
-          <p>
-            {row.academic_year ?? '—'}
-            {row.hostel_block ? ` · ${row.hostel_block}` : ''}
-          </p>
-        </div>
-      ),
+      header: 'Batch, Programme & Year',
+      render: (row) => {
+        const batch = row.batch_id ? batchMap.get(row.batch_id) : null;
+        return (
+          <div className="text-xs text-[#5F6B78]">
+            <p className="text-[#202A36] font-medium">
+              {batch ? `${batch.code} · ` : ''}
+              {row.program ?? '—'}
+            </p>
+            <p>
+              {row.academic_year ?? '—'}
+              {row.hostel_block ? ` · ${row.hostel_block}` : ''}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: 'dates',
@@ -264,7 +385,7 @@ export const AdminStudentAccountsView: React.FC<
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="w-full sm:w-64">
+            <div className="w-full sm:w-56">
               <SearchInput
                 ariaLabel="Search students by name or registration number"
                 value={search}
@@ -272,7 +393,25 @@ export const AdminStudentAccountsView: React.FC<
                 placeholder="Name, reg no., email..."
               />
             </div>
-            <div className="w-full sm:w-44">
+            {batches.length > 0 && (
+              <div className="w-full sm:w-44">
+                <Select
+                  compact
+                  aria-label="Filter by batch"
+                  value={batchFilter}
+                  onChange={(e) => setBatchFilter(e.target.value)}
+                >
+                  <option value="all">All batches</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                  <option value="unassigned">Unassigned batch</option>
+                </Select>
+              </div>
+            )}
+            <div className="w-full sm:w-40">
               <Select
                 compact
                 aria-label="Filter by account status"
@@ -451,7 +590,16 @@ export const AdminStudentAccountsView: React.FC<
               account is suspended or deactivated.
             </div>
 
-            <div className="pt-2 border-t border-[#142238]/10 flex flex-wrap justify-end gap-2">
+            <div className="pt-2 border-t border-[#142238]/10 flex flex-wrap justify-between gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openEditModal(detailStudent)}
+                leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+              >
+                Correct Details
+              </Button>
+              <div className="flex flex-wrap justify-end gap-2">
               {detailStudent.account_status !== 'active' && (
                 <Button
                   variant="approve"
@@ -497,6 +645,7 @@ export const AdminStudentAccountsView: React.FC<
                   Deactivate Account
                 </Button>
               )}
+              </div>
             </div>
           </div>
         )}
@@ -566,6 +715,135 @@ export const AdminStudentAccountsView: React.FC<
           </div>
         )}
       </Modal>
+
+      {/* Edit / Correct Student Details Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => !editSaving && setEditTarget(null)}
+        title="Correct Student Information"
+        subtitle={
+          editTarget
+            ? `${editTarget.university_email} · Financial ledger history remains unchanged`
+            : undefined
+        }
+      >
+        {editTarget && (
+          <form onSubmit={handleSaveProfileEdit} className="space-y-4">
+            <Input
+              label="Full Name *"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Registration No. *"
+                value={editRollNo}
+                onChange={(e) => setEditRollNo(e.target.value)}
+                required
+              />
+              <Input
+                label="Mobile Number"
+                value={editMobile}
+                onChange={(e) => setEditMobile(e.target.value)}
+              />
+            </div>
+            {batches.length > 0 && (
+              <Select
+                label="Batch"
+                value={editBatchId}
+                onChange={(e) => setEditBatchId(e.target.value)}
+              >
+                <option value="">Unassigned</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} — {b.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Input
+                label="Programme"
+                value={editProgram}
+                onChange={(e) => setEditProgram(e.target.value)}
+              />
+              <Input
+                label="Academic Year"
+                value={editAcademicYear}
+                onChange={(e) => setEditAcademicYear(e.target.value)}
+              />
+              <Input
+                label="Hostel Block"
+                value={editHostelBlock}
+                onChange={(e) => setEditHostelBlock(e.target.value)}
+              />
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={editSaving}
+                onClick={() => setEditTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={editSaving}>
+                Save Corrections
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Administrative Activity History */}
+      <section className="rounded-2xl bg-white border border-[#142238]/10 overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 border-b border-[#142238]/8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-[#142238]" />
+            <div>
+              <h3 className="text-sm font-semibold text-[#142238]">
+                Administrative Activity History ({studentActivityLogs.length})
+              </h3>
+              <p className="text-xs text-[#5F6B78]">
+                Immutable audit trail of student approvals, profile corrections, status changes, and Mess Representative updates.
+              </p>
+            </div>
+          </div>
+        </div>
+        {studentActivityLogs.length === 0 ? (
+          <div className="p-6 text-xs text-[#5F6B78]">
+            No student account or onboarding audit entries recorded yet.
+          </div>
+        ) : (
+          <ul className="divide-y divide-[#142238]/[0.06] max-h-80 overflow-y-auto">
+            {studentActivityLogs.slice(0, 30).map((log) => (
+              <li
+                key={log.id}
+                className="px-5 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <p className="font-medium text-[#142238]">
+                    <span className="capitalize">
+                      {log.action.replace(/_/g, ' ')}
+                    </span>{' '}
+                    <span className="text-[#5F6B78] font-normal">
+                      by {log.actor?.full_name ?? 'Administrator'}
+                    </span>
+                  </p>
+                  <p className="text-[#5F6B78] mt-0.5 tabular-nums">
+                    {log.target_table}
+                    {log.target_id ? ` · ${log.target_id}` : ''}
+                  </p>
+                </div>
+                <span className="text-[#5F6B78] tabular-nums shrink-0">
+                  {formatShortDate(log.created_at)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 };

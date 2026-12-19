@@ -8,12 +8,7 @@
 // - Uses SUPABASE_SERVICE_ROLE_KEY strictly server-side inside Deno runtime.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
+import { getCorsHeaders } from '../_shared/cors.ts';
 
 interface OnboardPayload {
   fullName: string;
@@ -24,6 +19,7 @@ interface OnboardPayload {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -108,9 +104,11 @@ Deno.serve(async (req) => {
       .eq('id', 1)
       .single();
 
-    const approvedDomains: string[] = settings?.approved_email_domains ?? ['base.ac.in'];
+    const approvedDomains: string[] = Array.isArray(settings?.approved_email_domains)
+      ? settings.approved_email_domains.filter((d: string) => Boolean(d?.trim()))
+      : [];
     const emailDomain = universityEmail.split('@')[1] ?? '';
-    if (!approvedDomains.includes(emailDomain)) {
+    if (approvedDomains.length > 0 && !approvedDomains.includes(emailDomain)) {
       return new Response(
         JSON.stringify({
           error: `Email domain @${emailDomain} is not in approved university domains (${approvedDomains.join(', ')}).`,

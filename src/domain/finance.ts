@@ -94,15 +94,13 @@ export function getApprovedEmailDomains(): string[] {
       : undefined;
 
   if (!envRaw || !envRaw.trim()) {
-    return ['base.ac.in'];
+    return [];
   }
 
-  const parsed = envRaw
+  return envRaw
     .split(',')
     .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
     .filter(Boolean);
-
-  return parsed.length > 0 ? parsed : ['base.ac.in'];
 }
 
 export const ACCEPTED_UNIVERSITY_DOMAINS = getApprovedEmailDomains();
@@ -117,6 +115,10 @@ export function isValidUniversityEmail(
   const localPart = normalized.slice(0, atIndex);
   const domain = normalized.slice(atIndex + 1);
   if (!/^[a-z0-9._%+-]+$/.test(localPart)) return false;
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return false;
+  if (!allowedDomains || allowedDomains.length === 0) {
+    return true;
+  }
   return allowedDomains.some((allowed) => domain === allowed.toLowerCase());
 }
 

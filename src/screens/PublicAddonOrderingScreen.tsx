@@ -355,6 +355,7 @@ export const PublicAddonOrderingScreen: React.FC<
               outcome: 'cancelled',
               failureReason: 'Public checkout dismissed before completing payment',
               publicOrderContext: true,
+              publicCancelToken: orderInit.publicCancelToken,
             }).catch(() => {});
             setHoldExpiresAt(null);
             setCheckingOut(false);
@@ -372,6 +373,7 @@ export const PublicAddonOrderingScreen: React.FC<
           outcome: 'failed',
           failureReason: desc,
           publicOrderContext: true,
+          publicCancelToken: orderInit.publicCancelToken,
         }).catch(() => {});
         setHoldExpiresAt(null);
         setCheckingOut(false);

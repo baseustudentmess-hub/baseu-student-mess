@@ -4,12 +4,7 @@
 // Never exposes other customers' orders, phone numbers, or emails.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
+import { getCorsHeaders } from '../_shared/cors.ts';
 
 async function sha256Hex(raw: string): Promise<string> {
   const buf = await crypto.subtle.digest(
@@ -31,6 +26,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }

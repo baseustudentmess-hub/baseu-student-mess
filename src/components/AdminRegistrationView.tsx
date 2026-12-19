@@ -18,6 +18,7 @@ import {
   Modal,
   ResponsiveTable,
   SearchInput,
+  Select,
   StatusBadge,
   Textarea,
   useToast,
@@ -37,7 +38,9 @@ import {
   resendRegistrationVerificationAdmin,
   resendStudentInvitationAdmin,
 } from '../services/onboardingService';
+import { fetchPaymentCollectionMetadata } from '../services/paymentCollectionService';
 import type {
+  BatchRecord,
   EmailDeliveryResult,
   EmailDispatchLogRecord,
   InvitationStatus,
@@ -130,6 +133,7 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
     []
   );
   const [invitations, setInvitations] = useState<StudentInvitationRecord[]>([]);
+  const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [emailLogs, setEmailLogs] = useState<EmailDispatchLogRecord[]>([]);
   const [emailConfigWarning, setEmailConfigWarning] = useState<string | null>(
     null
@@ -140,6 +144,7 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
   const [invName, setInvName] = useState('');
   const [invRegNo, setInvRegNo] = useState('');
   const [invEmail, setInvEmail] = useState('');
+  const [invBatchId, setInvBatchId] = useState('');
   const [invProgramme, setInvProgramme] = useState('');
   const [invYear, setInvYear] = useState('');
   const [invError, setInvError] = useState<string | null>(null);
@@ -177,10 +182,14 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await fetchAdminOnboardingOverview();
+      const [data, colMeta] = await Promise.all([
+        fetchAdminOnboardingOverview(),
+        fetchPaymentCollectionMetadata().catch(() => null),
+      ]);
       setRequests(data.requests);
       setInvitations(data.invitations);
       setEmailLogs(data.emailLogs);
+      setBatches(colMeta?.batches ?? []);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -315,17 +324,21 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
 
     setInvSubmitting(true);
     try {
+      const selectedBatch = batches.find((b) => b.id === invBatchId);
       const res = await createStudentInvitationAdmin({
         studentName: invName,
         registrationNumber: invRegNo,
         universityEmail: invEmail,
         programme: invProgramme,
         academicYear: invYear,
+        batchId: invBatchId || undefined,
+        batchName: selectedBatch?.name || undefined,
       });
       closeInviteModal();
       setInvName('');
       setInvRegNo('');
       setInvEmail('');
+      setInvBatchId('');
       setInvProgramme('');
       setInvYear('');
       await loadOverview();
@@ -1014,16 +1027,39 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
           />
 
           <Input
-            label="University Email *"
+            label="Email Address *"
             type="email"
-            placeholder={`name.surname@${approvedDomains[0]}`}
+            placeholder={
+              approvedDomains.length > 0
+                ? `name.surname@${approvedDomains[0]}`
+                : 'student@university.edu'
+            }
             value={invEmail}
             onChange={(e) => setInvEmail(e.target.value)}
-            helperText={`Allowed institutional domain(s): @${approvedDomains.join(
-              ', @'
-            )}`}
+            helperText={
+              approvedDomains.length > 0
+                ? `Allowed domain(s): @${approvedDomains.join(', @')}`
+                : 'Any valid email format accepted until official university domain is configured.'
+            }
             required
           />
+
+          {batches.length > 0 && (
+            <Select
+              label="Assign Batch (Optional)"
+              value={invBatchId}
+              onChange={(e) => setInvBatchId(e.target.value)}
+            >
+              <option value="">Unassigned / Auto-detect later</option>
+              {batches
+                .filter((b) => b.is_active)
+                .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} — {b.name}
+                  </option>
+                ))}
+            </Select>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
@@ -1080,6 +1116,12 @@ export const AdminRegistrationView: React.FC<AdminRegistrationViewProps> = ({
                 <p className="text-[#5F6B78]">Academic Year</p>
                 <p className="font-medium text-[#142238] mt-0.5">
                   {selectedRequest.academic_year}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#5F6B78]">Batch</p>
+                <p className="font-medium text-[#142238] mt-0.5">
+                  {selectedRequest.batch_name ?? 'Standard / Unassigned'}
                 </p>
               </div>
               <div>

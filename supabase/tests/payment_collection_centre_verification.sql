@@ -86,6 +86,7 @@ BEGIN
   END IF;
 
   -- 4. Duplicate UTR blocked
+  PERFORM set_config('request.jwt.claim.sub', v_stud_b2::text, true);
   BEGIN
     PERFORM public.submit_upi_qr_payment(
       v_acct_b2, 'UTRTESTB1VALID1', v_stud_b2::text || '/proof-dup.jpg', 'both', NULL, 'cc_qr', 470000, now(), NULL, v_cc1.id
@@ -105,7 +106,9 @@ BEGIN
   END IF;
 
   -- 6. RLS isolation: Student 2 sees 0 payments belonging to Student 1
+  SET LOCAL ROLE authenticated;
   SELECT COUNT(*) INTO v_cross_cnt FROM public.payments WHERE student_id = v_stud_b1;
+  RESET ROLE;
   IF v_cross_cnt <> 0 THEN
     RAISE EXCEPTION 'CHECK 6 FAILED: student read another student payments!';
   END IF;

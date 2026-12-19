@@ -66,6 +66,9 @@ BEGIN
     'razorpay',
     'provider_dynamic'
   );
+  UPDATE public.portal_settings
+  SET bank_qr_enabled = TRUE
+  WHERE id = 1;
 
   v_acct_a := public.ensure_student_monthly_account(v_student_a, v_cur_month);
   v_acct_b := public.ensure_student_monthly_account(v_student_b, v_cur_month);

@@ -44,6 +44,7 @@ Deno.serve(async (req) => {
             id?: string;
             order_id?: string;
             amount?: number;
+            currency?: string;
             status?: string;
             error_description?: string;
           };
@@ -106,7 +107,9 @@ Deno.serve(async (req) => {
       }
 
       if (eventType === 'payment.captured' && candidateOrderId && paymentEntity?.id) {
+        const addonCurrency = String(paymentEntity.currency ?? 'INR').toUpperCase();
         if (
+          addonCurrency !== 'INR' ||
           typeof paymentEntity.amount !== 'number' ||
           Number(paymentEntity.amount) !== Number(isAddonOrder.amount_paise)
         ) {
@@ -200,6 +203,52 @@ Deno.serve(async (req) => {
       }
 
       if (orderId && gatewayPaymentId) {
+        // Strict amount, currency, and identifier verification before finalizing mess fee payments
+        const { data: messPayment } = await adminClient
+          .from('payments')
+          .select('id, amount_paise, payment_status')
+          .eq('gateway_order_id', orderId)
+          .maybeSingle();
+
+        if (!messPayment) {
+          return new Response(
+            JSON.stringify({ error: 'Matching monthly mess payment record not found.' }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const capturedCurrency = String(paymentEntity?.currency ?? 'INR').toUpperCase();
+        if (capturedCurrency !== 'INR') {
+          return new Response(
+            JSON.stringify({ error: `Unsupported webhook currency: ${capturedCurrency}` }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (
+          typeof paymentEntity?.amount !== 'number' ||
+          Number(paymentEntity.amount) !== Number(messPayment.amount_paise)
+        ) {
+          if (messPayment.payment_status !== 'verified') {
+            await adminClient
+              .from('payments')
+              .update({
+                payment_status: 'failed',
+                gateway_payment_id: gatewayPaymentId,
+                gateway_payload: paymentEntity ?? event,
+                rejection_reason: `Webhook amount mismatch: gateway=${paymentEntity?.amount ?? 'missing'}, expected=${messPayment.amount_paise}`,
+              })
+              .eq('id', messPayment.id)
+              .in('payment_status', ['initiated', 'pending', 'pending_verification']);
+          }
+          return new Response(
+            JSON.stringify({
+              error: 'Webhook captured amount does not match server monthly payment total.',
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
         const { error } = await adminClient.rpc('finalize_verified_gateway_payment', {
           p_gateway_order_id: orderId,
           p_gateway_payment_id: gatewayPaymentId,

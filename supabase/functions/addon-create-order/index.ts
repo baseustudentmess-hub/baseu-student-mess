@@ -6,13 +6,26 @@
 // Never trusts client prices; enforces date-wise single checkout and safe identity matching.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { getPaymentGatewayAdapter } from '../_shared/gateway.ts';
+import { getCorsHeaders } from '../_shared/cors.ts';
+import {
+  getPaymentGatewayAdapter,
+  isProviderCheckoutSupported,
+} from '../_shared/gateway.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
+async function sha256Hex(raw: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generatePublicCancelToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 function normalizeHumanName(raw: string): string {
   return raw
@@ -40,6 +53,7 @@ function studentNameLooksConsistent(entered: string, official: string): boolean 
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -147,7 +161,18 @@ Deno.serve(async (req) => {
       );
     }
 
-    const gateway = getPaymentGatewayAdapter(settings?.payment_gateway_provider);
+    const providerName = String(settings?.payment_gateway_provider ?? 'razorpay');
+    if (!isProviderCheckoutSupported(providerName)) {
+      return new Response(
+        JSON.stringify({
+          error: `Payment provider "${providerName}" is disabled until its full checkout and server verification flow is implemented.`,
+          code: 'GATEWAY_PROVIDER_UNSUPPORTED',
+        }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const gateway = getPaymentGatewayAdapter(providerName);
     if (!gateway.isConfigured()) {
       return new Response(
         JSON.stringify({
@@ -445,6 +470,11 @@ Deno.serve(async (req) => {
       },
     });
 
+    const publicCancelToken = isPublicOrder ? generatePublicCancelToken() : null;
+    const publicCancelTokenHash = publicCancelToken
+      ? await sha256Hex(publicCancelToken)
+      : null;
+
     const { data: holdData, error: holdErr } = await adminClient.rpc(
       'addon_create_checkout_hold',
       {
@@ -461,6 +491,7 @@ Deno.serve(async (req) => {
         p_customer_reg_no: customerRegNo,
         p_identity_match_status: identityMatchStatus,
         p_identity_flag_reason: identityFlagReason,
+        p_public_cancel_token_hash: publicCancelTokenHash,
       }
     );
 
@@ -484,6 +515,7 @@ Deno.serve(async (req) => {
         reservationCode: holdData.reservation_code,
         holdExpiresAt: holdData.hold_expires_at,
         identityMatchStatus,
+        ...(publicCancelToken ? { publicCancelToken } : {}),
         prefill: {
           name: customerName,
           email: customerEmail ?? '',

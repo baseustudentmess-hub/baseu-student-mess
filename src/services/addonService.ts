@@ -465,6 +465,7 @@ export async function createAddonPaymentOrder(params: {
   reservationCode: string;
   holdExpiresAt: string;
   identityMatchStatus?: string;
+  publicCancelToken?: string;
   prefill: { name: string; email: string };
 }> {
   return invokeAddonEdgeFunction(
@@ -514,6 +515,7 @@ export async function verifyAddonPaymentCallback(params: {
   outcome: 'verify' | 'failed' | 'cancelled' | 'reconcile' | 'reconcile_all_pending';
   failureReason?: string;
   publicOrderContext?: boolean;
+  publicCancelToken?: string;
 }): Promise<Record<string, unknown>> {
   return invokeAddonEdgeFunction<Record<string, unknown>>(
     'addon-verify-payment',

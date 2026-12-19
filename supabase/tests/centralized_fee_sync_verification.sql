@@ -72,7 +72,9 @@ BEGIN
     'verified', v_admin_id, now(), now()
   );
 
-  PERFORM public.issue_receipt_for_verified_payment(v_pay_id);
+  PERFORM public._issue_receipt_and_mark_paid(p.*)
+  FROM public.payments p
+  WHERE p.id = v_pay_id;
   PERFORM public.recompute_student_monthly_financials(v_student_paid, v_cur_month);
 
   -- 3. Schedule Future Month revision (₹1,900 + ₹3,300 = ₹5,200, ₹130/day)

@@ -579,6 +579,8 @@ export interface StudentInvitationRecord {
   university_email: string;
   programme: string | null;
   academic_year: string | null;
+  batch_id?: string | null;
+  batch_name?: string | null;
   status: InvitationStatus;
   invited_by: string | null;
   expires_at: string;
@@ -595,6 +597,9 @@ export interface StudentRegistrationRequestRecord {
   university_email: string;
   programme: string;
   academic_year: string;
+  batch_id?: string | null;
+  batch_name?: string | null;
+  has_password_set?: boolean;
   mobile_number: string | null;
   registration_method: RegistrationMethod;
   invitation_id: string | null;
@@ -612,6 +617,24 @@ export interface StudentRegistrationRequestRecord {
   activated_user_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PublicBatchOption {
+  id: string;
+  batch_code: string;
+  batch_name: string;
+}
+
+export interface PublicLoginMetadata {
+  approved_email_domains: string[];
+  active_rules_version: string;
+  rules_summary: string | null;
+  fixed_charge_paise: number;
+  monthly_meal_allocation_paise: number;
+  daily_meal_price_paise: number;
+  total_monthly_fee_paise: number;
+  effective_from: string;
+  public_batches: PublicBatchOption[];
 }
 
 export interface RegistrationStatusHistoryRecord {

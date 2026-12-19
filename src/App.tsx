@@ -218,6 +218,8 @@ const PortalShell: React.FC = () => {
       mode = 'admin';
     } else if (pathname === '/register') {
       mode = 'register';
+    } else if (pathname === '/registration-status') {
+      mode = 'registration-status';
     } else if (pathname === '/verify-email') {
       mode = 'verify-email';
     } else if (pathname === '/accept-invitation') {

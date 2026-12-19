@@ -5,14 +5,25 @@
 // and cleanly triggers 5-minute hold expiry / release.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getCorsHeaders } from '../_shared/cors.ts';
 import { dispatchPaymentEmail } from '../_shared/email.ts';
 import { getPaymentGatewayAdapter } from '../_shared/gateway.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function sha256HexRaw(raw: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -37,6 +48,7 @@ async function sha256Hex(raw: string): Promise<string> {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -59,6 +71,7 @@ Deno.serve(async (req) => {
       outcome?: 'verify' | 'failed' | 'cancelled' | 'reconcile' | 'reconcile_all_pending';
       failureReason?: string;
       publicOrderContext?: boolean;
+      publicCancelToken?: string;
     };
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
@@ -194,6 +207,27 @@ Deno.serve(async (req) => {
       if (!callerUserId || paymentRow.user_id !== callerUserId) {
         return new Response(
           JSON.stringify({ error: 'Unauthorized to modify this payment order.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // Security Guard: Unauthenticated callers cannot cancel/fail another customer's public hold
+    // simply by passing an orderId; they must present the single-use publicCancelToken issued at checkout.
+    if (
+      isPublicOrder &&
+      callerRole !== 'admin' &&
+      (body.outcome === 'failed' || body.outcome === 'cancelled')
+    ) {
+      const storedHash = String(paymentRow.public_cancel_token_hash ?? '');
+      const suppliedToken = String(body.publicCancelToken ?? '').trim();
+      const suppliedHash = suppliedToken ? await sha256HexRaw(suppliedToken) : '';
+      if (!storedHash || !suppliedHash || !timingSafeEqualHex(suppliedHash, storedHash)) {
+        return new Response(
+          JSON.stringify({
+            error:
+              'Invalid or missing checkout cancellation token. Public stock holds cannot be released without token ownership.',
+          }),
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }

@@ -33,16 +33,16 @@ import { getSupabaseConfigStatus } from '../lib/supabase';
 import {
   completeFirstLoginPasswordChange,
   completePasswordUpdate,
-  fetchApprovedEmailDomains,
+  fetchPublicLoginMetadata,
   sendPasswordReset,
   signInWithPortalCredentials,
 } from '../services/authService';
-import { fetchPublicActiveFeeSummary } from '../services/repAndFeeService';
-import type { AuthSession, UserRole } from '../types/portal';
+import type { AuthSession, PublicBatchOption, UserRole } from '../types/portal';
 import {
   AcceptInvitationView,
   ActivateAccountView,
   CorrectionApplicationView,
+  RegistrationStatusLookupView,
   SelfRegistrationView,
   VerifyEmailView,
 } from '../components/StudentOnboardingViews';
@@ -53,6 +53,7 @@ export type AuthScreenMode =
   | 'reset-password'
   | 'force-change-password'
   | 'register'
+  | 'registration-status'
   | 'verify-email'
   | 'accept-invitation'
   | 'correct-application'
@@ -77,6 +78,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [approvedDomains, setApprovedDomains] = useState<string[]>(
     getApprovedEmailDomains()
   );
+  const [publicBatches, setPublicBatches] = useState<PublicBatchOption[]>([]);
   const [liveFee, setLiveFee] = useState<{
     fixed_charge_paise: number;
     monthly_meal_allocation_paise: number;
@@ -109,11 +111,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetchApprovedEmailDomains().then((domains) => {
-      if (active) setApprovedDomains(domains);
-    });
-    fetchPublicActiveFeeSummary().then((summary) => {
-      if (active && summary) setLiveFee(summary);
+    fetchPublicLoginMetadata().then((meta) => {
+      if (!active || !meta) return;
+      setApprovedDomains(meta.approved_email_domains ?? []);
+      setPublicBatches(meta.public_batches ?? []);
+      setLiveFee({
+        fixed_charge_paise: meta.fixed_charge_paise,
+        monthly_meal_allocation_paise: meta.monthly_meal_allocation_paise,
+        daily_meal_price_paise: meta.daily_meal_price_paise,
+        total_monthly_fee_paise: meta.total_monthly_fee_paise,
+      });
     });
     return () => {
       active = false;
@@ -139,16 +146,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const trimmedEmail = email.trim().toLowerCase();
 
     if (!trimmedEmail) {
-      setEmailError('Please enter your university email address.');
+      setEmailError('Please enter your email address.');
       hasError = true;
     } else if (
       targetRole === 'student' &&
       !isValidUniversityEmail(trimmedEmail, approvedDomains)
     ) {
       setEmailError(
-        `Only approved university email addresses (@${approvedDomains.join(
-          ' or @'
-        )}) are accepted.`
+        approvedDomains.length > 0
+          ? `Only approved institutional email addresses (@${approvedDomains.join(
+              ' or @'
+            )}) are accepted.`
+          : 'Please enter a valid email address.'
       );
       hasError = true;
     } else if (!trimmedEmail.includes('@')) {
@@ -210,7 +219,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !isValidUniversityEmail(trimmedEmail, approvedDomains)) {
       setEmailError(
-        `Enter your official university email (@${approvedDomains.join(' or @')}).`
+        approvedDomains.length > 0
+          ? `Enter your approved institutional email (@${approvedDomains.join(' or @')}).`
+          : 'Enter a valid registered email address.'
       );
       return;
     }
@@ -341,7 +352,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 {UNIVERSITY_CITY} · Est. 2017
               </p>
               <p className="text-sm font-medium text-white/95 leading-snug">
-                {UNIVERSITY_NAME}
+                Student-Run Mess Committee, BASEU · {UNIVERSITY_NAME}
               </p>
             </div>
           </div>
@@ -444,6 +455,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   : mode === 'force-change-password'
                   ? 'First-Login Security Step'
                   : mode === 'register' ||
+                    mode === 'registration-status' ||
                     mode === 'verify-email' ||
                     mode === 'accept-invitation' ||
                     mode === 'correct-application' ||
@@ -486,6 +498,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           {mode === 'register' ? (
             <SelfRegistrationView
               approvedDomains={approvedDomains}
+              publicBatches={publicBatches}
+              configured={configStatus.configured}
+              onNavigate={onNavigate}
+            />
+          ) : mode === 'registration-status' ? (
+            <RegistrationStatusLookupView
               configured={configStatus.configured}
               onNavigate={onNavigate}
             />
@@ -639,10 +657,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   className="mt-6 space-y-5"
                 >
                   <Input
-                    label="University Email"
+                    label="Registered Email"
                     type="email"
                     autoComplete="email"
-                    placeholder={`name.surname@${approvedDomains[0]}`}
+                    placeholder={
+                      approvedDomains.length > 0
+                        ? `name.surname@${approvedDomains[0]}`
+                        : 'student@university.edu'
+                    }
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
@@ -675,15 +697,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <p className="mt-2 text-sm text-[#5F6B78] leading-relaxed">
                 {mode === 'admin' ? (
                   'Restricted to authorized Mess & Hostel administrators verified by database role.'
-                ) : (
+                ) : approvedDomains.length > 0 ? (
                   <>
-                    Use your invited{' '}
+                    Use your active{' '}
                     <span className="font-medium text-[#202A36]">
                       @{approvedDomains.join(' / @')}
                     </span>{' '}
-                    university credentials to access your mess wallet and
-                    reduction ledger.
+                    institutional credentials for Student-Run Mess Committee, BASEU.
                   </>
+                ) : (
+                  'Use your active Student-Run Mess Committee, BASEU credentials to access your mess wallet and reduction ledger.'
                 )}
               </p>
 
@@ -703,14 +726,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               >
                 <Input
                   label={
-                    mode === 'admin' ? 'Administrator Email' : 'University Email'
+                    mode === 'admin' ? 'Administrator Email' : 'Email Address'
                   }
                   type="email"
                   autoComplete="email"
                   placeholder={
-                    mode === 'admin'
-                      ? `mess.office@${approvedDomains[0]}`
-                      : `name.surname@${approvedDomains[0]}`
+                    approvedDomains.length > 0
+                      ? mode === 'admin'
+                        ? `mess.office@${approvedDomains[0]}`
+                        : `name.surname@${approvedDomains[0]}`
+                      : mode === 'admin'
+                      ? 'mess.office@university.edu'
+                      : 'student@university.edu'
                   }
                   value={email}
                   onChange={(e) => {
@@ -719,7 +746,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   }}
                   error={emailError}
                   helperText={
-                    !emailError && mode === 'student'
+                    !emailError && mode === 'student' && approvedDomains.length > 0
                       ? `Only @${approvedDomains.join(
                           ' or @'
                         )} addresses are accepted.`
@@ -807,6 +834,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       className="font-medium text-[#34465D] hover:text-[#142238] hover:underline cursor-pointer"
                     >
                       Accept Invitation
+                    </button>
+                    <span className="text-[#142238]/20" aria-hidden="true">
+                      |
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/registration-status')}
+                      className="font-medium text-[#34465D] hover:text-[#142238] hover:underline cursor-pointer"
+                    >
+                      Check Status
                     </button>
                   </div>
                 </div>

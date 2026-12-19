@@ -4,14 +4,9 @@
 // ('pending_verification' on unclear/authorized gateway states) and late reconciliation.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getCorsHeaders } from '../_shared/cors.ts';
 import { dispatchPaymentEmail } from '../_shared/email.ts';
 import { getPaymentGatewayAdapter } from '../_shared/gateway.ts';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
 
 interface VerifyPayload {
   orderId: string;
@@ -22,6 +17,7 @@ interface VerifyPayload {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }

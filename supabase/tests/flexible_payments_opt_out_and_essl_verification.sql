@@ -34,9 +34,11 @@ BEGIN
     RETURN;
   END IF;
 
-  INSERT INTO public.portal_settings (id, official_upi_id)
-  VALUES (1, 'mess@base.test')
-  ON CONFLICT (id) DO UPDATE SET official_upi_id = COALESCE(public.portal_settings.official_upi_id, 'mess@base.test');
+  INSERT INTO public.portal_settings (id, official_upi_id, bank_qr_enabled)
+  VALUES (1, 'mess@base.test', TRUE)
+  ON CONFLICT (id) DO UPDATE
+  SET official_upi_id = COALESCE(public.portal_settings.official_upi_id, 'mess@base.test'),
+      bank_qr_enabled = TRUE;
 
   -- Ensure clean accounts for test months
   v_acct_a := public.ensure_student_monthly_account(v_student_a, v_m1);

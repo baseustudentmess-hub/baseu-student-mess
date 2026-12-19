@@ -7,12 +7,20 @@
 // UNIQUE (device_sn, device_user_id, punch_timestamp).
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getCorsHeaders } from '../_shared/cors.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, x-essl-secret',
-};
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function isValidDeviceSerial(sn: string): boolean {
+  return /^[A-Za-z0-9_-]{3,64}$/.test(sn);
+}
 
 function parseAdmsIstTimestamp(raw: string): string | null {
   const clean = raw.trim();
@@ -25,6 +33,7 @@ function parseAdmsIstTimestamp(raw: string): string | null {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req, 'x-essl-secret');
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -33,7 +42,7 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-    const admsSecret = Deno.env.get('ESSL_ADMS_SHARED_SECRET');
+    const admsSecret = Deno.env.get('ESSL_ADMS_SHARED_SECRET')?.trim() ?? '';
 
     if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
       return new Response('Server configuration missing', { status: 500 });
@@ -45,9 +54,37 @@ Deno.serve(async (req) => {
     const tableParam = (url.searchParams.get('table') ?? '').trim().toUpperCase();
 
     // -----------------------------------------------------------------------
-    // Path 1: eSSL K21 Pro ADMS Push Handshake (GET ?SN=...)
+    // Path 1 & 2: eSSL K21 Pro ADMS Push Handshake & Upload (?SN=...)
+    // Fail-closed: mandatory ESSL_ADMS_SHARED_SECRET for BOTH GET and POST.
     // -----------------------------------------------------------------------
-    if (req.method === 'GET' && snParam) {
+    if ((req.method === 'GET' || req.method === 'POST') && snParam) {
+      if (!admsSecret) {
+        return new Response('ERR: ESSL_ADMS_SHARED_SECRET is not configured on server', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+
+      const providedSecret = (
+        req.headers.get('x-essl-secret') ??
+        url.searchParams.get('token') ??
+        ''
+      ).trim();
+
+      if (!timingSafeEqual(providedSecret, admsSecret)) {
+        return new Response('ERR: Unauthorized ADMS request', {
+          status: 401,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+
+      if (!isValidDeviceSerial(snParam)) {
+        return new Response('ERR: Invalid device serial number format', {
+          status: 400,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+
       const { data: device } = await adminClient
         .from('attendance_devices')
         .select('id, serial_number, is_active')
@@ -55,34 +92,17 @@ Deno.serve(async (req) => {
         .maybeSingle();
 
       if (!device || !device.is_active) {
-        return new Response('ERR: Unregistered or inactive device', { status: 403 });
+        return new Response('ERR: Unregistered or inactive device', {
+          status: 403,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
 
-      return new Response(
-        `GET OPTION FROM: ${snParam}\nATTLOGStamp=0\nDelay=30\nRealtime=1\nEncrypt=0\nOK`,
-        { status: 200, headers: { 'Content-Type': 'text/plain' } }
-      );
-    }
-
-    // -----------------------------------------------------------------------
-    // Path 2: eSSL K21 Pro ADMS Push Upload (POST ?SN=...&table=ATTLOG)
-    // -----------------------------------------------------------------------
-    if (req.method === 'POST' && snParam) {
-      if (admsSecret) {
-        const providedSecret = req.headers.get('x-essl-secret') ?? url.searchParams.get('token') ?? '';
-        if (providedSecret !== admsSecret) {
-          return new Response('ERR: Unauthorized ADMS push', { status: 401 });
-        }
-      }
-
-      const { data: device } = await adminClient
-        .from('attendance_devices')
-        .select('id, serial_number, is_active')
-        .eq('serial_number', snParam)
-        .maybeSingle();
-
-      if (!device || !device.is_active) {
-        return new Response('ERR: Unregistered or inactive device', { status: 403 });
+      if (req.method === 'GET') {
+        return new Response(
+          `GET OPTION FROM: ${snParam}\nATTLOGStamp=0\nDelay=30\nRealtime=1\nEncrypt=0\nOK`,
+          { status: 200, headers: { 'Content-Type': 'text/plain' } }
+        );
       }
 
       const rawBody = await req.text();

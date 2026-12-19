@@ -179,7 +179,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
         `
       )
       .order('created_at', { ascending: false })
-      .limit(30),
+      .limit(150),
     supabase
       .from('payment_corrections')
       .select('*')
@@ -392,6 +392,34 @@ export async function updateStudentAccountStatusAdmin(params: {
     throw new Error(normalizeAdminError(error));
   }
 
+  return data as ProfileRecord;
+}
+
+export async function updateStudentProfileAdmin(params: {
+  studentId: string;
+  fullName: string;
+  studentRollNo: string;
+  program?: string | null;
+  academicYear?: string | null;
+  hostelBlock?: string | null;
+  mobileNumber?: string | null;
+  batchId?: string | null;
+}): Promise<ProfileRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_update_student_profile', {
+    p_student_id: params.studentId,
+    p_full_name: params.fullName.trim(),
+    p_student_roll_no: params.studentRollNo.trim().toUpperCase(),
+    p_program: params.program?.trim() || null,
+    p_academic_year: params.academicYear?.trim() || null,
+    p_hostel_block: params.hostelBlock?.trim() || null,
+    p_mobile_number: params.mobileNumber?.trim() || null,
+    p_batch_id: params.batchId || null,
+  });
+
+  if (error || !data) {
+    throw new Error(normalizeAdminError(error));
+  }
   return data as ProfileRecord;
 }
 

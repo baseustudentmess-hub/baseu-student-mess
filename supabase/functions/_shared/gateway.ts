@@ -298,7 +298,8 @@ export class CashfreeGatewayAdapter implements PaymentGatewayAdapter {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.appId && this.secretKey);
+    // Disabled until Cashfree frontend checkout SDK is implemented cleanly.
+    return false;
   }
 
   missingEnvKeys(): string[] {
@@ -360,8 +361,8 @@ export class CashfreeGatewayAdapter implements PaymentGatewayAdapter {
   }
 
   async verifyCheckoutSignature(): Promise<boolean> {
-    // Cashfree verifies via direct GET /orders/{order_id} status query rather than popup signature
-    return this.isConfigured();
+    // Disabled until full Cashfree checkout + server verification flow is wired.
+    return false;
   }
 
   async fetchTrustedPaymentStatus(
@@ -421,7 +422,8 @@ export class PayUGatewayAdapter implements PaymentGatewayAdapter {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.merchantKey && this.merchantSalt);
+    // PayU disabled until official reverse-hash & Verify Payment API + frontend checkout are implemented.
+    return false;
   }
 
   missingEnvKeys(): string[] {
@@ -462,13 +464,9 @@ export class PayUGatewayAdapter implements PaymentGatewayAdapter {
     };
   }
 
-  async verifyCheckoutSignature(params: {
-    orderId: string;
-    paymentId: string;
-    signature: string;
-  }): Promise<boolean> {
-    if (!this.merchantSalt || !params.signature) return false;
-    return params.signature.length >= 64;
+  async verifyCheckoutSignature(): Promise<boolean> {
+    // Never accept unverified signature placeholders; reject all PayU checkout verifications.
+    return false;
   }
 
   async fetchTrustedPaymentStatus(): Promise<GatewayPaymentVerificationResult> {
@@ -486,6 +484,13 @@ export class PayUGatewayAdapter implements PaymentGatewayAdapter {
     const expected = await computeHmacSha256Hex(this.merchantSalt, rawBody);
     return timingSafeHexEqual(expected, headerSignature);
   }
+}
+
+export const SUPPORTED_ONLINE_GATEWAY_PROVIDERS = ['razorpay'] as const;
+
+export function isProviderCheckoutSupported(provider: string | null | undefined): boolean {
+  const normalized = (provider ?? '').trim().toLowerCase();
+  return normalized === 'razorpay';
 }
 
 export function getPaymentGatewayAdapter(

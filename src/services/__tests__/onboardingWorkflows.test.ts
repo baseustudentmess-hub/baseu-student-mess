@@ -68,6 +68,37 @@ describe('Student Onboarding & Account Management Rules', () => {
     );
     expect(rejectedGmail.valid).toBe(false);
     expect(rejectedGmail.errors.universityEmail).toContain('@scholars.base.edu.in');
+
+    // Allows any valid email + password confirmation when domain list is empty/unconfirmed
+    const unrestricted = validateSelfRegistrationInput(
+      {
+        fullName: 'Rohan Kulkarni',
+        registrationNumber: 'BASE2025019',
+        universityEmail: 'rohan@gmail.com',
+        programme: 'M.Sc. Economics',
+        academicYear: '2nd Year',
+        batchName: '2025-30 PGE',
+        password: 'BaseScholar2026',
+        confirmPassword: 'BaseScholar2026',
+      },
+      []
+    );
+    expect(unrestricted.valid).toBe(true);
+
+    const passwordMismatch = validateSelfRegistrationInput(
+      {
+        fullName: 'Rohan Kulkarni',
+        registrationNumber: 'BASE2025019',
+        universityEmail: 'rohan@gmail.com',
+        programme: 'M.Sc. Economics',
+        academicYear: '2nd Year',
+        password: 'BaseScholar2026',
+        confirmPassword: 'Different2026',
+      },
+      []
+    );
+    expect(passwordMismatch.valid).toBe(false);
+    expect(passwordMismatch.errors.password).toMatch(/do not match/i);
   });
 
   it('enforces onboarding approval workflow transitions strictly', () => {

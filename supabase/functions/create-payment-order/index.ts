@@ -3,15 +3,14 @@
 // strictly from server-side monthly_accounts component balances (never trusting frontend amounts).
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { getPaymentGatewayAdapter } from '../_shared/gateway.ts';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-};
+import { getCorsHeaders } from '../_shared/cors.ts';
+import {
+  getPaymentGatewayAdapter,
+  isProviderCheckoutSupported,
+} from '../_shared/gateway.ts';
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -128,7 +127,18 @@ Deno.serve(async (req) => {
       );
     }
 
-    const gateway = getPaymentGatewayAdapter(settings?.payment_gateway_provider);
+    const gatewayProvider = settings?.payment_gateway_provider ?? 'razorpay';
+    if (!isProviderCheckoutSupported(gatewayProvider)) {
+      return new Response(
+        JSON.stringify({
+          error: `Payment provider "${gatewayProvider}" is disabled until its full checkout and verification flow is implemented.`,
+          code: 'GATEWAY_PROVIDER_UNSUPPORTED',
+        }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const gateway = getPaymentGatewayAdapter(gatewayProvider);
     if (!gateway.isConfigured()) {
       return new Response(
         JSON.stringify({

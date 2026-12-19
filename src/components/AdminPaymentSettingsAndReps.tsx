@@ -412,15 +412,18 @@ export const AdminPaymentSettingsSection: React.FC<
             <Select
               label="Supported Provider"
               value={gatewayProvider}
-              onChange={(e) =>
-                setGatewayProvider(
-                  e.target.value as 'razorpay' | 'cashfree' | 'payu'
-                )
-              }
+              onChange={(e) => {
+                const next = e.target.value as 'razorpay' | 'cashfree' | 'payu';
+                if (next === 'razorpay') setGatewayProvider(next);
+              }}
             >
-              <option value="razorpay">Razorpay</option>
-              <option value="cashfree">Cashfree</option>
-              <option value="payu">PayU</option>
+              <option value="razorpay">Razorpay (Test / Sandbox Supported)</option>
+              <option value="cashfree" disabled>
+                Cashfree (Disabled — Frontend Checkout Pending)
+              </option>
+              <option value="payu" disabled>
+                PayU (Disabled — Full Verification Pending)
+              </option>
             </Select>
             <Select
               label="Gateway Environment Mode"

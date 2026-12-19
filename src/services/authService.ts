@@ -3,7 +3,12 @@ import {
   getApprovedEmailDomains,
   isValidUniversityEmail,
 } from '../domain/finance';
-import type { AuthSession, ProfileRecord, UserRole } from '../types/portal';
+import type {
+  AuthSession,
+  ProfileRecord,
+  PublicLoginMetadata,
+  UserRole,
+} from '../types/portal';
 
 export function mapProfileToSession(profile: ProfileRecord): AuthSession {
   return {
@@ -58,22 +63,57 @@ export function normalizeAuthError(err: unknown): string {
   return message;
 }
 
+export async function fetchPublicLoginMetadata(): Promise<PublicLoginMetadata | null> {
+  if (!isSupabaseConfigured()) {
+    return null;
+  }
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase.rpc('get_public_login_metadata');
+    if (!error && data) {
+      return data as PublicLoginMetadata;
+    }
+
+    // Fallback if migration 0016 is not yet applied on Supabase
+    const { data: feeData } = await supabase.rpc(
+      'get_public_active_fee_configuration'
+    );
+    if (feeData) {
+      const f = feeData as {
+        fixed_charge_paise: number;
+        monthly_meal_allocation_paise: number;
+        daily_meal_price_paise: number;
+        total_monthly_fee_paise: number;
+        effective_from: string;
+      };
+      return {
+        approved_email_domains: getApprovedEmailDomains(),
+        active_rules_version: '2026.1',
+        rules_summary: null,
+        fixed_charge_paise: f.fixed_charge_paise,
+        monthly_meal_allocation_paise: f.monthly_meal_allocation_paise,
+        daily_meal_price_paise: f.daily_meal_price_paise,
+        total_monthly_fee_paise: f.total_monthly_fee_paise,
+        effective_from: f.effective_from,
+        public_batches: [],
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchApprovedEmailDomains(): Promise<string[]> {
   if (!isSupabaseConfigured()) {
     return getApprovedEmailDomains();
   }
   try {
-    const supabase = requireSupabase();
-    const { data, error } = await supabase
-      .from('portal_settings')
-      .select('approved_email_domains')
-      .eq('id', 1)
-      .maybeSingle();
-
-    if (error || !data?.approved_email_domains?.length) {
-      return getApprovedEmailDomains();
+    const meta = await fetchPublicLoginMetadata();
+    if (meta && Array.isArray(meta.approved_email_domains)) {
+      return meta.approved_email_domains;
     }
-    return data.approved_email_domains;
+    return getApprovedEmailDomains();
   } catch {
     return getApprovedEmailDomains();
   }
@@ -107,9 +147,11 @@ export async function signInWithPortalCredentials(params: {
     const approvedDomains = await fetchApprovedEmailDomains();
     if (!isValidUniversityEmail(cleanEmail, approvedDomains)) {
       throw new Error(
-        `Only approved university email addresses (@${approvedDomains.join(
-          ' or @'
-        )}) are accepted.`
+        approvedDomains.length > 0
+          ? `Only approved institutional email addresses (@${approvedDomains.join(
+              ' or @'
+            )}) are accepted.`
+          : 'Please enter a valid email address.'
       );
     }
   }
@@ -171,9 +213,11 @@ export async function sendPasswordReset(email: string): Promise<void> {
 
   if (!isValidUniversityEmail(cleanEmail, approvedDomains)) {
     throw new Error(
-      `Enter a valid university email address (@${approvedDomains.join(
-        ' or @'
-      )}).`
+      approvedDomains.length > 0
+        ? `Enter a valid institutional email address (@${approvedDomains.join(
+            ' or @'
+          )}).`
+        : 'Enter a valid email address.'
     );
   }
 
