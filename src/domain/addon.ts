@@ -12,7 +12,7 @@ import type {
   AddonReservationRecord,
   AddonTransferRecord,
 } from '../types/addon';
-import { COMMITTEE_NAME, formatINR, formatShortDate } from './finance';
+import { COMMITTEE_NAME, formatINR, formatShortDate, sanitizeCsvCell } from './finance';
 
 export function isReceptionOrderingQr(rawValue: string): boolean {
   const cleaned = rawValue.trim().toLowerCase();
@@ -409,7 +409,7 @@ export function buildAddonCsvReport(params: {
     'Payment Status',
     'Gateway Ref',
   ];
-  const lines = [headers.join(',')];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
   for (const r of params.reservations) {
     const pay = r.payment_id ? payMap.get(r.payment_id) : undefined;
     const itemDesc = (r.items ?? [])
@@ -429,7 +429,7 @@ export function buildAddonCsvReport(params: {
       (r.total_amount_paise / 100).toFixed(2),
       pay?.payment_status ?? (r.booking_type === 'complimentary' ? 'complimentary' : 'unknown'),
       pay?.gateway_payment_id ?? pay?.gateway_order_id ?? '',
-    ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`);
+    ].map(sanitizeCsvCell);
     lines.push(row.join(','));
   }
   return lines.join('\r\n');
@@ -561,7 +561,7 @@ export function buildServingListSummary(params: {
 }
 
 export function buildServingListCsv(summary: ServingListSummary): string {
-  const escCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const escCsv = sanitizeCsvCell;
   const lines: string[] = [
     [escCsv('BASE University — Student-Run Mess Committee Serving List')].join(','),
     [

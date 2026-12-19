@@ -87,13 +87,138 @@ export interface PaymentRepresentativeRecord {
   id: string;
   batch_id: string;
   slot_number: 1 | 2;
+  student_profile_id?: string | null;
   full_name: string;
   reg_no: string;
   upi_id: string;
   qr_storage_path: string | null;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  destination_verified_by_admin?: boolean;
+  destination_verified_at?: string | null;
+  destination_verified_by?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface PaymentRepresentativeHistoryRecord {
+  id: string;
+  representative_id: string | null;
+  batch_id: string;
+  slot_number: 1 | 2;
+  student_profile_id: string | null;
+  full_name: string;
+  reg_no: string;
+  upi_id: string;
+  qr_storage_path: string | null;
+  qr_decoded_upi: string | null;
+  change_action: 'assigned' | 'updated' | 'deactivated' | 'replaced';
+  effective_from: string | null;
+  effective_to: string | null;
+  destination_verified_by_admin: boolean;
+  is_active: boolean;
+  changed_by: string | null;
+  change_reason: string | null;
+  changed_at: string;
+}
+
+export type RepresentativeSettlementStatus =
+  | 'recorded'
+  | 'verified'
+  | 'disputed';
+
+export interface RepresentativeSettlementRecord {
+  id: string;
+  representative_id: string;
+  batch_id: string | null;
+  rep_name_snapshot?: string;
+  rep_reg_no_snapshot?: string;
+  rep_upi_snapshot?: string;
+  collection_period_start: string;
+  collection_period_end: string;
+  amount_paise: number;
+  transfer_method: 'upi_transfer' | 'bank_transfer' | 'cash' | 'other';
+  transfer_reference: string;
+  destination_account: string;
+  transfer_date: string;
+  proof_storage_path: string | null;
+  remarks: string | null;
+  reconciliation_status: RepresentativeSettlementStatus;
+  recorded_by: string;
+  verified_by: string | null;
+  verified_at: string | null;
+  verification_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicReceiptVerificationResult {
+  found: boolean;
+  message?: string;
+  receipt_number?: string;
+  committee_name?: string;
+  masked_student_name?: string;
+  masked_reg_no?: string;
+  batch_name?: string | null;
+  billing_month?: string;
+  amount_paise?: number;
+  payment_component?: PaymentComponent | string;
+  fixed_component_paise?: number;
+  wallet_component_paise?: number;
+  payment_method?: string;
+  recipient_label?: string | null;
+  masked_reference?: string | null;
+  paid_at?: string | null;
+  verified_at?: string | null;
+  issued_at?: string;
+  verification_status?: string;
+  is_corrected?: boolean;
+}
+
+export interface MyRepresentativeCollectionsPayload {
+  is_representative: boolean;
+  representatives: Array<{
+    id: string;
+    batch_id: string;
+    batch_name: string | null;
+    slot_number: 1 | 2;
+    full_name: string;
+    reg_no: string;
+    upi_id: string;
+    effective_from: string | null;
+    effective_to: string | null;
+    verified_collected_paise: number;
+    pending_paise: number;
+    settled_paise: number;
+    remaining_paise: number;
+  }>;
+  payments: Array<{
+    id: string;
+    payment_reference: string | null;
+    representative_id: string;
+    amount_paise: number;
+    payment_component: PaymentComponent;
+    payment_status: PaymentStatus;
+    masked_student_name: string;
+    masked_reg_no: string;
+    batch_name: string | null;
+    masked_utr: string | null;
+    paid_at: string | null;
+    created_at: string;
+  }>;
+  settlements: Array<{
+    id: string;
+    representative_id: string;
+    collection_period_start: string;
+    collection_period_end: string;
+    amount_paise: number;
+    transfer_method: string;
+    transfer_reference: string;
+    transfer_date: string;
+    reconciliation_status: RepresentativeSettlementStatus;
+    created_at: string;
+  }>;
 }
 
 export interface CentralCollectionAccountRecord {
@@ -148,6 +273,7 @@ export type PaymentStatus =
   | 'initiated'
   | 'pending'
   | 'pending_verification'
+  | 'correction_required'
   | 'verified'
   | 'failed'
   | 'cancelled'
@@ -450,6 +576,12 @@ export interface PaymentRecord {
   effective_paid_at?: string | null;
   last_corrected_at?: string | null;
   last_corrected_by?: string | null;
+  idempotency_key?: string | null;
+  student_remarks?: string | null;
+  correction_request_note?: string | null;
+  correction_requested_at?: string | null;
+  correction_requested_by?: string | null;
+  superseded_by_correction?: boolean;
   created_at: string;
   updated_at?: string;
 }
@@ -463,8 +595,11 @@ export interface PaymentReceiptRecord {
   university_name: string;
   committee_name?: string;
   verification_status?: string;
+  verification_token?: string | null;
   student_name: string;
   student_roll_no: string;
+  batch_name_snapshot?: string | null;
+  recipient_label_snapshot?: string | null;
   billing_month: string;
   amount_paise: number;
   payment_component?: PaymentComponent;
@@ -473,6 +608,7 @@ export interface PaymentReceiptRecord {
   payment_method: string;
   transaction_reference: string;
   paid_at: string;
+  verified_at?: string | null;
   issued_at: string;
   is_corrected?: boolean;
 }

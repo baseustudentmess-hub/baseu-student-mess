@@ -476,6 +476,21 @@ export async function verifyUpiPaymentAdmin(params: {
   return data as PaymentRecord;
 }
 
+export async function requestPaymentCorrectionAdmin(params: {
+  paymentId: string;
+  correctionNote: string;
+}): Promise<PaymentRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_request_payment_correction', {
+    p_payment_id: params.paymentId,
+    p_correction_note: params.correctionNote.trim(),
+  });
+  if (error || !data) {
+    throw new Error(normalizeAdminError(error));
+  }
+  return data as PaymentRecord;
+}
+
 export async function updatePaymentSettingsAdmin(params: {
   officialUpiId: string | null;
   officialUpiPayeeName: string;

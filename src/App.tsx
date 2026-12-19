@@ -31,6 +31,11 @@ const PublicAddonOrderingScreen = lazy(() =>
     default: m.PublicAddonOrderingScreen,
   }))
 );
+const PublicVerifyReceiptScreen = lazy(() =>
+  import('./screens/PublicVerifyReceiptScreen').then((m) => ({
+    default: m.PublicVerifyReceiptScreen,
+  }))
+);
 
 function normalizePath(rawPath: string): string {
   const cleaned = rawPath.replace(/\/+$/, '') || '/';
@@ -207,6 +212,28 @@ const PortalShell: React.FC = () => {
           initialView={pathname === '/addons/lookup' ? 'lookup' : 'order'}
           onNavigate={navigate}
         />
+      </Suspense>
+    );
+  }
+
+  // Public receipt authenticity verification route (/verify-receipt?token=...)
+  if (pathname === '/verify-receipt') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#F7F7F3] flex items-center justify-center p-6">
+            <div className="text-center space-y-2">
+              <div className="w-10 h-10 rounded-xl bg-[#142238] text-[#C8AD7F] font-editorial text-xl font-semibold flex items-center justify-center mx-auto">
+                B
+              </div>
+              <p className="text-xs font-medium text-[#5F6B78]">
+                Verifying Digital Receipt...
+              </p>
+            </div>
+          </div>
+        }
+      >
+        <PublicVerifyReceiptScreen onNavigate={navigate} />
       </Suspense>
     );
   }

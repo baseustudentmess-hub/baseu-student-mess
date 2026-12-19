@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -8,8 +8,10 @@ import {
   ExternalLink,
   FileSpreadsheet,
   IndianRupee,
+  RefreshCw,
   Search,
   ShieldAlert,
+  Upload,
   Users,
   X,
   ZoomIn,
@@ -34,21 +36,33 @@ import {
   getEffectivePaymentSnapshot,
   paymentStatusToBadgeTone,
   resolveEffectiveReceipt,
+  sanitizeCsvCell,
 } from '../domain/finance';
 import {
   REQUIRED_EXPORT_HEADERS,
   buildPaymentReportCsv,
   buildPaymentReportRows,
+  buildTabularCsv,
   computeBatchCollectionsSummary,
   computeCollectionCentreMetrics,
   computeRepresentativeCollectionsTable,
+  computeRepresentativeSettlementSummary,
   detectDuplicateUtrs,
   formatChannelLabel,
   isVerifiedSettledPayment,
+  mapReceiptsToRegisterRows,
   resolvePaymentChannelKind,
   type PaymentReportType,
 } from '../domain/paymentCollection';
-import { verifyUpiPaymentAdmin } from '../services/adminService';
+import {
+  requestPaymentCorrectionAdmin,
+  verifyUpiPaymentAdmin,
+} from '../services/adminService';
+import {
+  fetchRepresentativeSettlementsAdmin,
+  recordRepresentativeSettlementAdmin,
+  verifyRepresentativeSettlementAdmin,
+} from '../services/paymentCollectionService';
 import { getSignedPaymentProofUrl } from '../services/studentService';
 import type {
   AdminPaymentView,
@@ -60,6 +74,7 @@ import type {
   PaymentStorageUsageSummary,
   PortalSettingsRecord,
   ProfileRecord,
+  RepresentativeSettlementRecord,
 } from '../types/portal';
 import { downloadXlsxWorkbook } from '../utils/excelExport';
 import { downloadZipArchive, type ZipFileEntry } from '../utils/zipExport';
@@ -133,10 +148,25 @@ export const AdminPaymentCollectionCentre: React.FC<
   const [proofZoom, setProofZoom] = useState<1 | 1.5 | 2>(1);
   const [adminRemarks, setAdminRemarks] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
-  const [decisionMode, setDecisionMode] = useState<'verified' | 'rejected' | null>(
-    null
-  );
+  const [correctionNote, setCorrectionNote] = useState('');
+  const [decisionMode, setDecisionMode] = useState<
+    'verified' | 'rejected' | 'correction_required' | null
+  >(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+
+  // Representative Settlements (admin-to-committee reconciliation)
+  const [settlements, setSettlements] = useState<RepresentativeSettlementRecord[]>([]);
+  const [settlementModalRep, setSettlementModalRep] = useState<PaymentRepresentativeRecord | null>(null);
+  const [settlePeriodStart, setSettlePeriodStart] = useState('');
+  const [settlePeriodEnd, setSettlePeriodEnd] = useState('');
+  const [settleAmountInr, setSettleAmountInr] = useState('');
+  const [settleMethod, setSettleMethod] = useState<'upi_transfer' | 'bank_transfer' | 'cash' | 'other'>('bank_transfer');
+  const [settleDestAccount, setSettleDestAccount] = useState('BASEU Mess Committee Account');
+  const [settleRef, setSettleRef] = useState('');
+  const [settleDate, setSettleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [settleProofFile, setSettleProofFile] = useState<File | null>(null);
+  const [settleNotes, setSettleNotes] = useState('');
+  const [savingSettlement, setSavingSettlement] = useState(false);
 
   // Representative profile drilldown modal
   const [profileRep, setProfileRep] = useState<PaymentRepresentativeRecord | null>(
@@ -156,6 +186,45 @@ export const AdminPaymentCollectionCentre: React.FC<
   const [zipExporting, setZipExporting] = useState(false);
 
   const duplicateUtrs = useMemo(() => detectDuplicateUtrs(payments), [payments]);
+
+  useEffect(() => {
+    let active = true;
+    fetchRepresentativeSettlementsAdmin().then((rows) => {
+      if (active) setSettlements(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [payments.length, representatives.length]);
+
+  const repSettlementSummaries = useMemo(
+    () =>
+      computeRepresentativeSettlementSummary({
+        representatives,
+        batches,
+        payments,
+        settlements,
+      }),
+    [representatives, batches, payments, settlements]
+  );
+
+  const correctionAndReversalRows = useMemo(
+    () =>
+      payments.filter(
+        (p) =>
+          p.is_corrected ||
+          (p.refunded_paise ?? 0) > 0 ||
+          p.payment_status === 'correction_required' ||
+          p.payment_status === 'refunded' ||
+          p.payment_status === 'partially_refunded'
+      ),
+    [payments]
+  );
+
+  const receiptRegisterRows = useMemo(
+    () => mapReceiptsToRegisterRows(receipts, batches, students),
+    [receipts, batches, students]
+  );
 
   const metrics = useMemo(
     () =>
@@ -345,6 +414,7 @@ export const AdminPaymentCollectionCentre: React.FC<
     setProofZoom(1);
     setAdminRemarks(pay.admin_remarks ?? '');
     setRejectionReason('');
+    setCorrectionNote('');
     setDecisionMode(null);
     if (pay.proof_storage_path) {
       setProofLoading(true);
@@ -369,27 +439,49 @@ export const AdminPaymentCollectionCentre: React.FC<
       });
       return;
     }
+    if (decisionMode === 'correction_required' && correctionNote.trim().length < 5) {
+      showToast({
+        tone: 'warning',
+        title: 'Correction instructions required',
+        description: 'Enter at least 5 characters specifying what the student must correct (e.g., UTR or clearer screenshot).',
+      });
+      return;
+    }
     setVerifyBusy(true);
     try {
-      await verifyUpiPaymentAdmin({
-        paymentId: inspectRow.id,
-        decision: decisionMode,
-        rejectionReason: decisionMode === 'rejected' ? rejectionReason : undefined,
-        adminRemarks: adminRemarks.trim() || undefined,
-      });
-      await onRefresh();
-      setInspectRow(null);
-      showToast({
-        tone: decisionMode === 'verified' ? 'success' : 'warning',
-        title:
-          decisionMode === 'verified'
-            ? 'Payment approved & ledger posted'
-            : 'Payment submission rejected',
-        description:
-          decisionMode === 'verified'
-            ? 'Separate fixed fee / meal wallet ledger allocations and digital receipt issued.'
-            : 'Rejection reason recorded and visible to student.',
-      });
+      if (decisionMode === 'correction_required') {
+        await requestPaymentCorrectionAdmin({
+          paymentId: inspectRow.id,
+          correctionNote: correctionNote.trim(),
+        });
+        await onRefresh();
+        setInspectRow(null);
+        showToast({
+          tone: 'info',
+          title: 'Correction requested from student',
+          description: 'Student notified to resubmit corrected UTR or payment proof.',
+        });
+      } else {
+        await verifyUpiPaymentAdmin({
+          paymentId: inspectRow.id,
+          decision: decisionMode,
+          rejectionReason: decisionMode === 'rejected' ? rejectionReason : undefined,
+          adminRemarks: adminRemarks.trim() || undefined,
+        });
+        await onRefresh();
+        setInspectRow(null);
+        showToast({
+          tone: decisionMode === 'verified' ? 'success' : 'warning',
+          title:
+            decisionMode === 'verified'
+              ? 'Payment approved & ledger posted'
+              : 'Payment submission rejected',
+          description:
+            decisionMode === 'verified'
+              ? 'Separate fixed fee / meal wallet ledger allocations and digital receipt issued.'
+              : 'Rejection reason recorded and visible to student.',
+        });
+      }
     } catch (err) {
       showToast({
         tone: 'warning',
@@ -401,11 +493,97 @@ export const AdminPaymentCollectionCentre: React.FC<
     }
   };
 
+  const openRecordSettlement = (rep: PaymentRepresentativeRecord) => {
+    const today = new Date().toISOString().slice(0, 10);
+    setSettlementModalRep(rep);
+    setSettlePeriodStart(selectedMonth || `${today.slice(0, 7)}-01`);
+    setSettlePeriodEnd(today);
+    const summary = repSettlementSummaries.find((s) => s.representativeId === rep.id);
+    setSettleAmountInr(
+      summary && summary.remainingBalancePaise > 0
+        ? (summary.remainingBalancePaise / 100).toFixed(2)
+        : ''
+    );
+    setSettleMethod('bank_transfer');
+    setSettleDestAccount('BASEU Mess Committee Account');
+    setSettleRef('');
+    setSettleDate(today);
+    setSettleProofFile(null);
+    setSettleNotes('');
+  };
+
+  const handleSaveSettlement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settlementModalRep) return;
+    const paise = Math.round(Number(settleAmountInr) * 100);
+    if (!Number.isFinite(paise) || paise <= 0) {
+      showToast({ tone: 'warning', title: 'Invalid settlement amount' });
+      return;
+    }
+    setSavingSettlement(true);
+    try {
+      await recordRepresentativeSettlementAdmin({
+        representativeId: settlementModalRep.id,
+        periodStart: settlePeriodStart,
+        periodEnd: settlePeriodEnd,
+        amountPaise: paise,
+        transferMethod: settleMethod,
+        transferReference: settleRef.trim(),
+        destinationAccount: settleDestAccount.trim(),
+        transferDate: settleDate,
+        proofFile: settleProofFile,
+        remarks: settleNotes.trim() || null,
+      });
+      const updated = await fetchRepresentativeSettlementsAdmin();
+      setSettlements(updated);
+      setSettlementModalRep(null);
+      await onRefresh();
+      showToast({
+        tone: 'success',
+        title: 'Settlement recorded',
+        description: 'Reconciled without duplicating student fee revenue.',
+      });
+    } catch (err) {
+      showToast({
+        tone: 'warning',
+        title: 'Settlement blocked',
+        description: err instanceof Error ? err.message : 'Unable to record settlement.',
+      });
+    } finally {
+      setSavingSettlement(false);
+    }
+  };
+
+  const handleVerifySettlement = async (
+    settlementId: string,
+    status: 'verified' | 'disputed'
+  ) => {
+    try {
+      await verifyRepresentativeSettlementAdmin({
+        settlementId,
+        status,
+        remarks:
+          status === 'verified' ? 'Verified against committee bank credit.' : 'Marked disputed by committee admin.',
+      });
+      const updated = await fetchRepresentativeSettlementsAdmin();
+      setSettlements(updated);
+      showToast({
+        tone: status === 'verified' ? 'success' : 'warning',
+        title: status === 'verified' ? 'Settlement verified' : 'Settlement marked disputed',
+      });
+    } catch (err) {
+      showToast({
+        tone: 'warning',
+        title: 'Action failed',
+        description: err instanceof Error ? err.message : 'Unable to update settlement.',
+      });
+    }
+  };
+
   const handleExportReportCsv = () => {
     if (reportType === 'outstanding_fees') {
-      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const lines = [
-        ['Student Name', 'Registration Number', 'Batch', 'Billing Month', 'Total Payable (INR)', 'Paid (INR)', 'Outstanding (INR)'].map(esc).join(','),
+        ['Student Name', 'Registration Number', 'Batch', 'Billing Month', 'Total Payable (INR)', 'Paid (INR)', 'Outstanding (INR)'].map(sanitizeCsvCell).join(','),
         ...outstandingAccountRows.map((o) =>
           [
             o.studentName,
@@ -416,7 +594,7 @@ export const AdminPaymentCollectionCentre: React.FC<
             (o.paidPaise / 100).toFixed(2),
             (o.outstandingPaise / 100).toFixed(2),
           ]
-            .map(esc)
+            .map(sanitizeCsvCell)
             .join(',')
         ),
       ];
@@ -425,6 +603,113 @@ export const AdminPaymentCollectionCentre: React.FC<
       const a = document.createElement('a');
       a.href = url;
       a.download = `BASEU-Outstanding-Fees-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    if (reportType === 'rep_settlements') {
+      const csv = buildTabularCsv({
+        title: 'REPRESENTATIVE SETTLEMENT RECONCILIATION',
+        headers: [
+          'Representative',
+          'Reg No',
+          'Batch',
+          'Period',
+          'Transfer Method',
+          'Reference',
+          'Amount (INR)',
+          'Status',
+          'Transferred Date',
+        ],
+        rows: settlements.map((s) => {
+          const rep = representatives.find((r) => r.id === s.representative_id);
+          const bName = batches.find((b) => b.id === (s.batch_id ?? rep?.batch_id))?.name ?? '—';
+          return [
+            rep?.full_name ?? 'Representative',
+            rep?.reg_no ?? '—',
+            bName,
+            `${s.collection_period_start} to ${s.collection_period_end}`,
+            s.transfer_method,
+            s.transfer_reference,
+            (s.amount_paise / 100).toFixed(2),
+            s.reconciliation_status,
+            formatShortDate(s.transfer_date),
+          ];
+        }),
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BASEU-Rep-Settlements-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    if (reportType === 'receipt_register') {
+      const csv = buildTabularCsv({
+        title: 'DIGITAL RECEIPT REGISTER',
+        headers: [
+          'Receipt No',
+          'Student Name',
+          'Reg No',
+          'Batch',
+          'Billing Month',
+          'Amount (INR)',
+          'Method',
+          'Recipient',
+          'Reference',
+          'Verified Date',
+          'Type',
+        ],
+        rows: receiptRegisterRows,
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BASEU-Receipt-Register-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    if (reportType === 'corrections_reversals') {
+      const csv = buildTabularCsv({
+        title: 'CORRECTIONS, REVERSALS & REFUNDS REGISTER',
+        headers: [
+          'Payment ID',
+          'Student Name',
+          'Reg No',
+          'Original INR',
+          'Effective INR',
+          'Refunded INR',
+          'Status',
+          'Note / Reason',
+          'Updated At',
+        ],
+        rows: correctionAndReversalRows.map((p) => {
+          const row = reportByPaymentId.get(p.id);
+          return [
+            p.id.slice(0, 10),
+            row?.studentName ?? 'Student',
+            row?.registrationNumber ?? '—',
+            (p.amount_paise / 100).toFixed(2),
+            ((p.effective_amount_paise ?? p.amount_paise) / 100).toFixed(2),
+            ((p.refunded_paise ?? 0) / 100).toFixed(2),
+            formatPaymentStatusLabel(p.payment_status),
+            p.correction_request_note ?? p.rejection_reason ?? p.admin_remarks ?? '—',
+            formatShortDate(p.last_corrected_at ?? p.updated_at ?? p.created_at),
+          ];
+        }),
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BASEU-Corrections-Reversals-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(url);
       return;
@@ -468,6 +753,107 @@ export const AdminPaymentCollectionCentre: React.FC<
               Number((o.paidPaise / 100).toFixed(2)),
               Number((o.outstandingPaise / 100).toFixed(2)),
             ]),
+          },
+        ]
+      );
+      return;
+    }
+
+    if (reportType === 'rep_settlements') {
+      downloadXlsxWorkbook(
+        `BASEU-Rep-Settlements-${new Date().toISOString().slice(0, 10)}.xlsx`,
+        [
+          {
+            name: 'Rep Settlements',
+            headers: [
+              'Representative',
+              'Reg No',
+              'Batch',
+              'Period',
+              'Transfer Method',
+              'Reference',
+              'Amount (INR)',
+              'Status',
+              'Transferred Date',
+            ],
+            rows: settlements.map((s) => {
+              const rep = representatives.find((r) => r.id === s.representative_id);
+              const bName = batches.find((b) => b.id === (s.batch_id ?? rep?.batch_id))?.name ?? '—';
+              return [
+                rep?.full_name ?? 'Representative',
+                rep?.reg_no ?? '—',
+                bName,
+                `${s.collection_period_start} to ${s.collection_period_end}`,
+                s.transfer_method,
+                s.transfer_reference,
+                Number((s.amount_paise / 100).toFixed(2)),
+                s.reconciliation_status,
+                formatShortDate(s.transfer_date),
+              ];
+            }),
+          },
+        ]
+      );
+      return;
+    }
+
+    if (reportType === 'receipt_register') {
+      downloadXlsxWorkbook(
+        `BASEU-Receipt-Register-${new Date().toISOString().slice(0, 10)}.xlsx`,
+        [
+          {
+            name: 'Receipt Register',
+            headers: [
+              'Receipt No',
+              'Student Name',
+              'Reg No',
+              'Batch',
+              'Billing Month',
+              'Amount (INR)',
+              'Method',
+              'Recipient',
+              'Reference',
+              'Verified Date',
+              'Type',
+            ],
+            rows: receiptRegisterRows.map((row) => row.map((v) => String(v ?? ''))),
+          },
+        ]
+      );
+      return;
+    }
+
+    if (reportType === 'corrections_reversals') {
+      downloadXlsxWorkbook(
+        `BASEU-Corrections-Reversals-${new Date().toISOString().slice(0, 10)}.xlsx`,
+        [
+          {
+            name: 'Corrections & Refunds',
+            headers: [
+              'Payment ID',
+              'Student Name',
+              'Reg No',
+              'Original INR',
+              'Effective INR',
+              'Refunded INR',
+              'Status',
+              'Note / Reason',
+              'Updated At',
+            ],
+            rows: correctionAndReversalRows.map((p) => {
+              const row = reportByPaymentId.get(p.id);
+              return [
+                p.id.slice(0, 10),
+                row?.studentName ?? 'Student',
+                row?.registrationNumber ?? '—',
+                Number((p.amount_paise / 100).toFixed(2)),
+                Number(((p.effective_amount_paise ?? p.amount_paise) / 100).toFixed(2)),
+                Number(((p.refunded_paise ?? 0) / 100).toFixed(2)),
+                formatPaymentStatusLabel(p.payment_status),
+                p.correction_request_note ?? p.rejection_reason ?? p.admin_remarks ?? '—',
+                formatShortDate(p.last_corrected_at ?? p.updated_at ?? p.created_at),
+              ];
+            }),
           },
         ]
       );
@@ -1013,6 +1399,146 @@ export const AdminPaymentCollectionCentre: React.FC<
             )}
           </div>
 
+          {/* Representative Settlement / Handover Reconciliation */}
+          <div className="bg-white border border-[#142238]/10 rounded-2xl p-6 space-y-4">
+            <div>
+              <h4 className="font-editorial text-lg text-[#142238]">
+                Representative Settlement &amp; Committee Handover Reconciliation
+              </h4>
+              <p className="text-xs text-[#5F6B78] mt-0.5">
+                Track transfers from Batch Representatives back to the Mess Committee account. Recording a settlement reconciles rep custody balances without duplicating student fee revenue.
+              </p>
+            </div>
+            {repSettlementSummaries.length === 0 ? (
+              <p className="text-xs text-[#5F6B78]">No active batch representatives to reconcile.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                      <th className="py-2 px-3">Representative &amp; Batch</th>
+                      <th className="py-2 px-3 text-right">Verified Collected</th>
+                      <th className="py-2 px-3 text-right">Settled (Verified)</th>
+                      <th className="py-2 px-3 text-right">Pending Transfer</th>
+                      <th className="py-2 px-3 text-right">Remaining Held</th>
+                      <th className="py-2 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#142238]/8">
+                    {repSettlementSummaries.map((rs) => {
+                      const rawRep = representatives.find((r) => r.id === rs.representativeId);
+                      return (
+                        <tr key={rs.representativeId}>
+                          <td className="py-2 px-3">
+                            <div className="font-medium text-[#142238]">{rs.fullName}</div>
+                            <div className="text-[11px] text-[#5F6B78]">{rs.batchName} · {rs.regNo}</div>
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatINR(rs.verifiedCollectedPaise)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#245235] font-medium">
+                            {formatINR(rs.settledVerifiedPaise)}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#6F5524]">
+                            {formatINR(rs.settledPendingVerificationPaise)}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums font-semibold text-[#142238]">
+                            {formatINR(rs.remainingBalancePaise)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {rawRep && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={rs.verifiedCollectedPaise <= 0}
+                                onClick={() => openRecordSettlement(rawRep)}
+                              >
+                                Record Transfer
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {settlements.length > 0 && (
+              <div className="pt-3 border-t border-[#142238]/10 space-y-2">
+                <h5 className="text-xs font-semibold uppercase tracking-wider text-[#5F6B78]">
+                  Recent Representative Settlement Transfers ({settlements.length})
+                </h5>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                        <th className="py-2 px-2">Representative</th>
+                        <th className="py-2 px-2">Period</th>
+                        <th className="py-2 px-2">Reference &amp; Mode</th>
+                        <th className="py-2 px-2 text-right">Amount</th>
+                        <th className="py-2 px-2">Status</th>
+                        <th className="py-2 px-2 text-right">Review</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#142238]/8">
+                      {settlements.map((s) => {
+                        const rep = representatives.find((r) => r.id === s.representative_id);
+                        return (
+                          <tr key={s.id}>
+                            <td className="py-2 px-2 font-medium text-[#142238]">
+                              {rep?.full_name ?? 'Representative'}
+                            </td>
+                            <td className="py-2 px-2 text-[#5F6B78] tabular-nums">
+                              {s.collection_period_start} → {s.collection_period_end}
+                            </td>
+                            <td className="py-2 px-2 font-mono text-[11px]">
+                              {s.transfer_reference} ({s.transfer_method.replace('_', ' ')})
+                            </td>
+                            <td className="py-2 px-2 text-right tabular-nums font-semibold">
+                              {formatINR(s.amount_paise)}
+                            </td>
+                            <td className="py-2 px-2">
+                              <StatusBadge
+                                tone={
+                                  s.reconciliation_status === 'verified'
+                                    ? 'approved'
+                                    : s.reconciliation_status === 'disputed'
+                                    ? 'rejected'
+                                    : 'pending'
+                                }
+                                label={s.reconciliation_status}
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-right">
+                              {s.reconciliation_status === 'recorded' && (
+                                <div className="inline-flex gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="approve"
+                                    onClick={() => handleVerifySettlement(s.id, 'verified')}
+                                  >
+                                    Verify
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="reject"
+                                    onClick={() => handleVerifySettlement(s.id, 'disputed')}
+                                  >
+                                    Dispute
+                                  </Button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Separate CC Comparison Strip */}
           <div className="bg-white border border-[#142238]/10 rounded-2xl p-6 space-y-3 text-xs">
             <h4 className="text-sm font-semibold text-[#142238]">
@@ -1099,6 +1625,9 @@ export const AdminPaymentCollectionCentre: React.FC<
               <option value="approved_payments">9. Approved Payments</option>
               <option value="rejected_payments">10. Rejected Payments</option>
               <option value="outstanding_fees">11. Outstanding Fee Reports</option>
+              <option value="corrections_reversals">12. Corrections, Reversals &amp; Refunds</option>
+              <option value="rep_settlements">13. Representative Settlement Transfers</option>
+              <option value="receipt_register">14. Digital Receipt Verification Register</option>
             </Select>
 
             <Input
@@ -1214,6 +1743,117 @@ export const AdminPaymentCollectionCentre: React.FC<
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          ) : reportType === 'rep_settlements' ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                    <th className="py-2 px-3">Representative</th>
+                    <th className="py-2 px-3">Period</th>
+                    <th className="py-2 px-3">Reference</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#142238]/8">
+                  {settlements.map((s) => {
+                    const rep = representatives.find((r) => r.id === s.representative_id);
+                    return (
+                      <tr key={s.id}>
+                        <td className="py-2 px-3 font-medium text-[#142238]">
+                          {rep?.full_name ?? 'Representative'} ({rep?.reg_no ?? '—'})
+                        </td>
+                        <td className="py-2 px-3 tabular-nums">{s.collection_period_start} → {s.collection_period_end}</td>
+                        <td className="py-2 px-3 font-mono">{s.transfer_reference}</td>
+                        <td className="py-2 px-3 text-right tabular-nums font-semibold">
+                          {formatINR(s.amount_paise)}
+                        </td>
+                        <td className="py-2 px-3 capitalize">{s.reconciliation_status}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : reportType === 'receipt_register' ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                    <th className="py-2 px-3">Receipt No</th>
+                    <th className="py-2 px-3">Student</th>
+                    <th className="py-2 px-3">Batch</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3">Reference</th>
+                    <th className="py-2 px-3">Issued / Type</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#142238]/8">
+                  {receipts.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-2 px-3 font-mono text-[#142238]">{r.receipt_number}</td>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-[#142238]">{r.student_name}</div>
+                        <div className="text-[11px] font-mono text-[#5F6B78]">{r.student_roll_no}</div>
+                      </td>
+                      <td className="py-2 px-3 text-[#5F6B78]">{r.batch_name_snapshot ?? '—'}</td>
+                      <td className="py-2 px-3 text-right tabular-nums font-semibold">
+                        {formatINR(r.amount_paise)}
+                      </td>
+                      <td className="py-2 px-3 font-mono">{r.transaction_reference}</td>
+                      <td className="py-2 px-3">
+                        <Button size="sm" variant="secondary" onClick={() => onOpenReceipt(r)}>
+                          Open Receipt
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : reportType === 'corrections_reversals' ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                    <th className="py-2 px-3">Student</th>
+                    <th className="py-2 px-3 text-right">Original</th>
+                    <th className="py-2 px-3 text-right">Effective</th>
+                    <th className="py-2 px-3 text-right">Refunded</th>
+                    <th className="py-2 px-3">Status &amp; Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#142238]/8">
+                  {correctionAndReversalRows.map((p) => {
+                    const row = reportByPaymentId.get(p.id);
+                    return (
+                      <tr key={p.id}>
+                        <td className="py-2 px-3">
+                          <div className="font-medium text-[#142238]">{row?.studentName ?? 'Student'}</div>
+                          <div className="text-[11px] font-mono text-[#5F6B78]">{row?.registrationNumber ?? '—'}</div>
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">{formatINR(p.amount_paise)}</td>
+                        <td className="py-2 px-3 text-right tabular-nums font-semibold">
+                          {formatINR(p.effective_amount_paise ?? p.amount_paise)}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-[#9E342D]">
+                          {formatINR(p.refunded_paise ?? 0)}
+                        </td>
+                        <td className="py-2 px-3">
+                          <StatusBadge
+                            tone={paymentStatusToBadgeTone(p.payment_status)}
+                            label={formatPaymentStatusLabel(p.payment_status)}
+                          />
+                          <div className="text-[11px] text-[#5F6B78] mt-0.5">
+                            {p.correction_request_note ?? p.rejection_reason ?? p.admin_remarks ?? '—'}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1453,6 +2093,16 @@ export const AdminPaymentCollectionCentre: React.FC<
                       onChange={(e) => setRejectionReason(e.target.value)}
                     />
                   )}
+                  {decisionMode === 'correction_required' && (
+                    <Textarea
+                      id="payment-correction-note"
+                      label="Required Correction Instructions (Visible to Student)"
+                      rows={2}
+                      placeholder="e.g., UTR entered has a typo or proof screenshot cropped the transaction ID. Please resubmit with full receipt screenshot."
+                      value={correctionNote}
+                      onChange={(e) => setCorrectionNote(e.target.value)}
+                    />
+                  )}
 
                   <div className="flex flex-wrap justify-end gap-2 pt-2">
                     <Button
@@ -1462,8 +2112,16 @@ export const AdminPaymentCollectionCentre: React.FC<
                     >
                       Cancel
                     </Button>
-                    {decisionMode !== 'rejected' ? (
+                    {decisionMode !== 'rejected' && decisionMode !== 'correction_required' ? (
                       <>
+                        <Button
+                          variant="secondary"
+                          disabled={verifyBusy}
+                          onClick={() => setDecisionMode('correction_required')}
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 mr-1" />
+                          Request Correction
+                        </Button>
                         <Button
                           variant="reject"
                           disabled={verifyBusy}
@@ -1509,6 +2167,23 @@ export const AdminPaymentCollectionCentre: React.FC<
                         >
                           <Check className="w-3.5 h-3.5 mr-1" />
                           Approve Payment
+                        </Button>
+                      </>
+                    ) : decisionMode === 'correction_required' ? (
+                      <>
+                        <Button
+                          variant="secondary"
+                          disabled={verifyBusy}
+                          onClick={() => setDecisionMode(null)}
+                        >
+                          Back
+                        </Button>
+                        <Button
+                          variant="primary"
+                          loading={verifyBusy}
+                          onClick={handleConfirmQueueDecision}
+                        >
+                          Send Correction Request
                         </Button>
                       </>
                     ) : (
@@ -1584,6 +2259,117 @@ export const AdminPaymentCollectionCentre: React.FC<
               </table>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Record Representative Settlement Modal */}
+      <Modal
+        open={Boolean(settlementModalRep)}
+        onClose={() => !savingSettlement && setSettlementModalRep(null)}
+        title={
+          settlementModalRep
+            ? `Record Settlement — ${settlementModalRep.full_name}`
+            : 'Record Settlement'
+        }
+        subtitle="Reconcile funds transferred by the representative to the Mess Committee account. Student revenue is never duplicated."
+      >
+        {settlementModalRep && (
+          <form onSubmit={handleSaveSettlement} className="space-y-3.5 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Collection Period Start"
+                type="date"
+                value={settlePeriodStart}
+                onChange={(e) => setSettlePeriodStart(e.target.value)}
+                required
+              />
+              <Input
+                label="Collection Period End"
+                type="date"
+                value={settlePeriodEnd}
+                onChange={(e) => setSettlePeriodEnd(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Amount Transferred (INR)"
+                type="number"
+                step="0.01"
+                min="1"
+                value={settleAmountInr}
+                onChange={(e) => setSettleAmountInr(e.target.value)}
+                required
+              />
+              <Select
+                label="Transfer Method"
+                value={settleMethod}
+                onChange={(e) =>
+                  setSettleMethod(e.target.value as 'upi_transfer' | 'bank_transfer' | 'cash' | 'other')
+                }
+              >
+                <option value="bank_transfer">Bank Transfer (NEFT/IMPS)</option>
+                <option value="upi_transfer">UPI Transfer</option>
+                <option value="cash">Cash Handover</option>
+                <option value="other">Other Official Mode</option>
+              </Select>
+            </div>
+            <Input
+              label="Destination Committee Account / Ledger Label"
+              placeholder="BASEU Mess Committee Official Account"
+              value={settleDestAccount}
+              onChange={(e) => setSettleDestAccount(e.target.value)}
+              required
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Bank / UPI Transfer Reference"
+                placeholder="UTR / IMPS Ref"
+                value={settleRef}
+                onChange={(e) => setSettleRef(e.target.value)}
+                required
+              />
+              <Input
+                label="Transfer Date"
+                type="date"
+                value={settleDate}
+                onChange={(e) => setSettleDate(e.target.value)}
+                required
+              />
+            </div>
+            <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-1.5">
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#142238]/15 font-medium text-[#142238] cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{settleProofFile ? settleProofFile.name : 'Attach Transfer Proof Image (Optional)'}</span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => setSettleProofFile(e.target.files?.[0] ?? null)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            <Textarea
+              id="settlement-notes"
+              label="Reconciliation Notes (Optional)"
+              rows={2}
+              value={settleNotes}
+              onChange={(e) => setSettleNotes(e.target.value)}
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={savingSettlement}
+                onClick={() => setSettlementModalRep(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" loading={savingSettlement}>
+                Save Settlement Record
+              </Button>
+            </div>
+          </form>
         )}
       </Modal>
     </div>

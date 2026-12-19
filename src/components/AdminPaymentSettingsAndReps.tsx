@@ -24,7 +24,12 @@ import {
   Textarea,
   useToast,
 } from '../design-system';
-import { COMMITTEE_NAME, formatINR, formatShortDate } from '../domain/finance';
+import {
+  COMMITTEE_NAME,
+  formatINR,
+  formatShortDate,
+  isValidUpiId,
+} from '../domain/finance';
 import {
   DEFAULT_COMPONENT_METHOD_RULES,
   buildPaymentReportCsv,
@@ -34,6 +39,8 @@ import {
 } from '../domain/paymentCollection';
 import {
   assignStudentBatchAdmin,
+  decodeQrTextFromImageFile,
+  fetchPaymentRepresentativeHistoryAdmin,
   getSignedQrAssetUrl,
   updatePaymentSettingsV2Admin,
   uploadPaymentQrAsset,
@@ -49,6 +56,7 @@ import type {
   MonthlyAccountRecord,
   PaymentComponent,
   PaymentGatewayMode,
+  PaymentRepresentativeHistoryRecord,
   PaymentRepresentativeRecord,
   PaymentStorageUsageSummary,
   PortalSettingsRecord,
@@ -610,13 +618,20 @@ export const AdminBatchesAndRepsSection: React.FC<
     slotNumber: 1 | 2;
     existing: PaymentRepresentativeRecord | null;
   } | null>(null);
+  const [repStudentProfileId, setRepStudentProfileId] = useState('');
   const [repName, setRepName] = useState('');
   const [repRegNo, setRepRegNo] = useState('');
   const [repUpiId, setRepUpiId] = useState('');
   const [repQrPath, setRepQrPath] = useState('');
+  const [repEffectiveFrom, setRepEffectiveFrom] = useState('');
+  const [repEffectiveTo, setRepEffectiveTo] = useState('');
+  const [repConfirmedDestination, setRepConfirmedDestination] = useState(false);
+  const [repChangeReason, setRepChangeReason] = useState('');
+  const [repDecodedQrUpi, setRepDecodedQrUpi] = useState<string | null>(null);
   const [repActive, setRepActive] = useState(true);
   const [uploadingRepQr, setUploadingRepQr] = useState(false);
   const [savingRep, setSavingRep] = useState(false);
+  const [repHistory, setRepHistory] = useState<PaymentRepresentativeHistoryRecord[]>([]);
 
   // Student batch assignment
   const [assignStudentId, setAssignStudentId] = useState('');
@@ -630,6 +645,16 @@ export const AdminBatchesAndRepsSection: React.FC<
       setSelectedBatchId(batches[0].id);
     }
   }, [batches, selectedBatchId]);
+
+  useEffect(() => {
+    let active = true;
+    fetchPaymentRepresentativeHistoryAdmin().then((rows) => {
+      if (active) setRepHistory(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [representatives]);
 
   useEffect(() => {
     let active = true;
@@ -687,11 +712,17 @@ export const AdminBatchesAndRepsSection: React.FC<
     existing: PaymentRepresentativeRecord | null
   ) => {
     setRepModal({ batchId, slotNumber, existing });
+    setRepStudentProfileId(existing?.student_profile_id ?? '');
     setRepName(existing?.full_name ?? '');
     setRepRegNo(existing?.reg_no ?? '');
     setRepUpiId(existing?.upi_id ?? '');
     setRepQrPath(existing?.qr_storage_path ?? '');
-    setRepActive(existing ? existing.is_active : true);
+    setRepEffectiveFrom(existing?.effective_from ?? new Date().toISOString().slice(0, 10));
+    setRepEffectiveTo(existing?.effective_to ?? '');
+    setRepConfirmedDestination(Boolean(existing?.destination_verified_by_admin));
+    setRepChangeReason('');
+    setRepDecodedQrUpi(null);
+    setRepActive(existing ? existing.is_active : false);
   };
 
   const handleUploadRepQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -699,12 +730,22 @@ export const AdminBatchesAndRepsSection: React.FC<
     if (!file || !repModal) return;
     setUploadingRepQr(true);
     try {
-      const path = await uploadPaymentQrAsset(
-        'representatives',
-        `${repModal.batchId}-slot${repModal.slotNumber}`,
-        file
-      );
+      const [decoded, path] = await Promise.all([
+        decodeQrTextFromImageFile(file),
+        uploadPaymentQrAsset(
+          'representatives',
+          `${repModal.batchId}-slot${repModal.slotNumber}`,
+          file
+        ),
+      ]);
       setRepQrPath(path);
+      if (decoded) {
+        const paMatch = /[?&]pa=([^&]+)/i.exec(decoded);
+        const extractedUpi = paMatch ? decodeURIComponent(paMatch[1]).trim() : null;
+        setRepDecodedQrUpi(extractedUpi);
+      } else {
+        setRepDecodedQrUpi(null);
+      }
       showToast({ tone: 'success', title: 'Representative QR uploaded' });
     } catch (err) {
       showToast({
@@ -720,6 +761,30 @@ export const AdminBatchesAndRepsSection: React.FC<
   const handleSaveRep = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!repModal) return;
+    if (!isValidUpiId(repUpiId)) {
+      showToast({
+        tone: 'warning',
+        title: 'Invalid UPI ID format',
+        description: 'Enter a valid UPI VPA such as repname@okicici or 9876543210@ybl.',
+      });
+      return;
+    }
+    if (repEffectiveFrom && repEffectiveTo && repEffectiveTo < repEffectiveFrom) {
+      showToast({
+        tone: 'warning',
+        title: 'Invalid effective dates',
+        description: 'Effective End Date cannot be earlier than Effective Start Date.',
+      });
+      return;
+    }
+    if (repActive && !repConfirmedDestination) {
+      showToast({
+        tone: 'warning',
+        title: 'Confirmation required before activation',
+        description: 'Verify and check the destination confirmation box before marking this representative Active.',
+      });
+      return;
+    }
     setSavingRep(true);
     try {
       await upsertPaymentRepresentativeAdmin({
@@ -730,6 +795,12 @@ export const AdminBatchesAndRepsSection: React.FC<
         upiId: repUpiId,
         qrStoragePath: repQrPath || null,
         isActive: repActive,
+        studentProfileId: repStudentProfileId || null,
+        effectiveFrom: repEffectiveFrom || null,
+        effectiveTo: repEffectiveTo || null,
+        qrDecodedUpi: repDecodedQrUpi || null,
+        destinationVerifiedByAdmin: repConfirmedDestination,
+        changeReason: repChangeReason || null,
       });
       await onRefresh();
       setRepModal(null);
@@ -874,9 +945,18 @@ export const AdminBatchesAndRepsSection: React.FC<
                           : `Representative ${slot === 1 ? 'A' : 'B'} (Unassigned)`}
                       </h4>
                       {rep && (
-                        <p className="text-xs text-[#5F6B78] tabular-nums">
-                          {rep.reg_no} · UPI: <span className="font-mono">{rep.upi_id}</span>
-                        </p>
+                        <div className="space-y-0.5">
+                          <p className="text-xs text-[#5F6B78] tabular-nums">
+                            {rep.reg_no} · UPI: <span className="font-mono">{rep.upi_id}</span>
+                          </p>
+                          {(rep.effective_from || rep.effective_to || rep.destination_verified_by_admin) && (
+                            <p className="text-[11px] text-[#5F6B78] tabular-nums">
+                              {rep.effective_from ? `From ${formatShortDate(rep.effective_from)}` : ''}
+                              {rep.effective_to ? ` to ${formatShortDate(rep.effective_to)}` : ''}
+                              {rep.destination_verified_by_admin ? ' · Verified Destination' : ' · Unverified'}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
                     <StatusBadge
@@ -975,6 +1055,61 @@ export const AdminBatchesAndRepsSection: React.FC<
         </Button>
       </form>
 
+      {/* Representative Assignment Audit History */}
+      <div className="bg-white border border-[#142238]/10 rounded-2xl p-6 space-y-3">
+        <div>
+          <h4 className="text-sm font-semibold text-[#142238]">
+            Representative Assignment Audit History
+          </h4>
+          <p className="text-xs text-[#5F6B78]">
+            Immutable log of all batch payment representative assignments, replacements, and revocations.
+          </p>
+        </div>
+        {repHistory.length === 0 ? (
+          <p className="text-xs text-[#5F6B78]">No historical representative changes recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                  <th className="py-2 px-3">Date</th>
+                  <th className="py-2 px-3">Batch</th>
+                  <th className="py-2 px-3">Slot</th>
+                  <th className="py-2 px-3">Representative</th>
+                  <th className="py-2 px-3">UPI ID</th>
+                  <th className="py-2 px-3">Action</th>
+                  <th className="py-2 px-3">Effective Period</th>
+                  <th className="py-2 px-3">Note</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#142238]/8">
+                {repHistory.slice(0, 20).map((h) => {
+                  const batchName = batches.find((b) => b.id === h.batch_id)?.name ?? 'Batch';
+                  return (
+                    <tr key={h.id}>
+                      <td className="py-2 px-3 text-[#5F6B78] tabular-nums">{formatShortDate(h.changed_at)}</td>
+                      <td className="py-2 px-3 text-[#142238]">{batchName}</td>
+                      <td className="py-2 px-3">Slot {h.slot_number}</td>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-[#142238]">{h.full_name}</div>
+                        <div className="text-[11px] font-mono text-[#5F6B78]">{h.reg_no}</div>
+                      </td>
+                      <td className="py-2 px-3 font-mono">{h.upi_id}</td>
+                      <td className="py-2 px-3 capitalize">{h.change_action}</td>
+                      <td className="py-2 px-3 text-[#5F6B78] tabular-nums">
+                        {h.effective_from ? formatShortDate(h.effective_from) : '—'}
+                        {h.effective_to ? ` → ${formatShortDate(h.effective_to)}` : ''}
+                      </td>
+                      <td className="py-2 px-3 text-[#5F6B78]">{h.change_reason ?? '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Create Batch Modal */}
       <Modal
         open={batchModalOpen}
@@ -1035,6 +1170,28 @@ export const AdminBatchesAndRepsSection: React.FC<
       >
         {repModal && (
           <form onSubmit={handleSaveRep} className="space-y-3.5 text-xs">
+            <Select
+              label="Link Existing Student Account (Recommended)"
+              value={repStudentProfileId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                setRepStudentProfileId(pid);
+                const st = activeStudentsOnly.find((s) => s.id === pid);
+                if (st) {
+                  setRepName(st.full_name);
+                  setRepRegNo(st.student_roll_no ?? '');
+                }
+              }}
+            >
+              <option value="">Manual entry / external lookup…</option>
+              {activeStudentsOnly
+                .filter((s) => !s.batch_id || s.batch_id === repModal.batchId)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.full_name} ({s.student_roll_no ?? s.university_email})
+                  </option>
+                ))}
+            </Select>
             <Input
               label="Representative Full Name"
               value={repName}
@@ -1049,12 +1206,26 @@ export const AdminBatchesAndRepsSection: React.FC<
               required
             />
             <Input
-              label="UPI ID"
+              label="UPI ID (VPA)"
               placeholder="repname@okicici"
               value={repUpiId}
               onChange={(e) => setRepUpiId(e.target.value)}
               required
             />
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Effective From"
+                type="date"
+                value={repEffectiveFrom}
+                onChange={(e) => setRepEffectiveFrom(e.target.value)}
+              />
+              <Input
+                label="Effective End Date (Optional)"
+                type="date"
+                value={repEffectiveTo}
+                onChange={(e) => setRepEffectiveTo(e.target.value)}
+              />
+            </div>
             <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-2">
               <p className="font-medium text-[#142238]">Representative UPI QR Code</p>
               <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-[#142238]/15 font-medium text-[#142238] cursor-pointer">
@@ -1070,7 +1241,42 @@ export const AdminBatchesAndRepsSection: React.FC<
               {repQrPath && (
                 <p className="text-[11px] text-[#245235]">QR image stored securely ({repQrPath.split('/').pop()}).</p>
               )}
+              {repDecodedQrUpi && repUpiId.trim() && (
+                <div
+                  className={[
+                    'p-2 rounded-lg border text-[11px]',
+                    repDecodedQrUpi.toLowerCase() === repUpiId.trim().toLowerCase()
+                      ? 'bg-[#EEF4EF] border-[#9DBBA5]/60 text-[#245235]'
+                      : 'bg-[#F9F3E6] border-[#C8AD7F] text-[#6F5524]',
+                  ].join(' ')}
+                >
+                  {repDecodedQrUpi.toLowerCase() === repUpiId.trim().toLowerCase() ? (
+                    <>QR check: Decoded UPI ID ({repDecodedQrUpi}) matches entered UPI ID.</>
+                  ) : (
+                    <>
+                      Mismatch warning: Decoded QR UPI ID (<strong>{repDecodedQrUpi}</strong>) differs from entered UPI ID (<strong>{repUpiId.trim()}</strong>). Verify before saving.
+                    </>
+                  )}
+                </div>
+              )}
             </div>
+            <Input
+              label="Change / Assignment Reason (Optional)"
+              placeholder="e.g., Term rotation verified by Mess Treasurer"
+              value={repChangeReason}
+              onChange={(e) => setRepChangeReason(e.target.value)}
+            />
+            <label className="flex items-start gap-2 cursor-pointer pt-1 p-2.5 rounded-xl bg-[#F7F7F3] border border-[#142238]/12">
+              <input
+                type="checkbox"
+                checked={repConfirmedDestination}
+                onChange={(e) => setRepConfirmedDestination(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="font-medium text-[#142238] leading-snug">
+                I have manually verified this representative&apos;s UPI ID and QR destination before enabling collections.
+              </span>
+            </label>
             <label className="flex items-center gap-2 cursor-pointer pt-1">
               <input
                 type="checkbox"
@@ -1131,6 +1337,8 @@ export const AdminCentralCollectionSection: React.FC<
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ccQrUrls, setCcQrUrls] = useState<Record<number, string>>({});
+
+  const [ccConfirmVerified, setCcConfirmVerified] = useState(false);
 
   // Separate CC Report filters
   const [ccDateFilter, setCcDateFilter] = useState('');
@@ -1202,6 +1410,7 @@ export const AdminCentralCollectionSection: React.FC<
     setQrPath(existing?.qr_storage_path ?? '');
     setIsActive(existing?.is_active ?? false);
     setDisplayOrder(String(existing?.display_order ?? slot));
+    setCcConfirmVerified(Boolean(existing?.is_active));
   };
 
   const handleUploadCcQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1230,6 +1439,22 @@ export const AdminCentralCollectionSection: React.FC<
   const handleSaveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSlot) return;
+    if (upiId.trim() && !isValidUpiId(upiId)) {
+      showToast({
+        tone: 'warning',
+        title: 'Invalid CC UPI ID',
+        description: 'Enter a valid UPI VPA such as mess.central@sbi or leave blank.',
+      });
+      return;
+    }
+    if (isActive && !ccConfirmVerified) {
+      showToast({
+        tone: 'warning',
+        title: 'Confirmation required',
+        description: 'Confirm the Central Collection destination before enabling it for all students.',
+      });
+      return;
+    }
     setSaving(true);
     try {
       await upsertCentralCollectionAccountAdmin({
@@ -1603,6 +1828,17 @@ export const AdminCentralCollectionSection: React.FC<
                 onChange={(e) => setDisplayOrder(e.target.value)}
               />
             </div>
+            <label className="flex items-start gap-2 cursor-pointer p-2.5 rounded-xl bg-[#F7F7F3] border border-[#142238]/12">
+              <input
+                type="checkbox"
+                checked={ccConfirmVerified}
+                onChange={(e) => setCcConfirmVerified(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="font-medium text-[#142238] leading-snug">
+                I confirm this CC Central Collection UPI ID and QR belong to an authorized committee account.
+              </span>
+            </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"

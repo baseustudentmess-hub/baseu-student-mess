@@ -45,8 +45,8 @@ BEGIN
   v_b1 := public.admin_upsert_batch(NULL, 'B1TEST', 'Batch 1 Test', '235TEST', '2023-2028', TRUE);
   v_b2 := public.admin_upsert_batch(NULL, 'B2TEST', 'Batch 2 Test', '255TEST', '2025-2030', TRUE);
 
-  v_rep_b1 := public.admin_upsert_payment_representative(v_b1.id, 1, 'Rep One B1', '235TEST010', 'repb1@sbi', 'representatives/b1-1.png', TRUE);
-  v_rep_b2 := public.admin_upsert_payment_representative(v_b2.id, 1, 'Rep One B2', '255TEST010', 'repb2@sbi', 'representatives/b2-1.png', TRUE);
+  v_rep_b1 := public.admin_upsert_payment_representative(v_b1.id, 1, 'Rep One B1', '235TEST010', 'repb1@sbi', 'representatives/b1-1.png', TRUE, NULL, NULL, NULL, NULL, TRUE);
+  v_rep_b2 := public.admin_upsert_payment_representative(v_b2.id, 1, 'Rep One B2', '255TEST010', 'repb2@sbi', 'representatives/b2-1.png', TRUE, NULL, NULL, NULL, NULL, TRUE);
 
   -- Configure CC Slot 1 (Active) & Slot 2 (Active, then disabled later)
   v_cc1 := public.admin_upsert_central_collection_account(1, 'BASEU Central Primary', 'cc1@sbi', 'central-collection/cc1.png', 'All batches primary', TRUE, 1);

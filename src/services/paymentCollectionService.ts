@@ -1,13 +1,17 @@
 import { requireSupabase } from '../lib/supabase';
+import { validatePaymentProofFile } from '../domain/finance';
 import type {
   BatchRecord,
   CentralCollectionAccountRecord,
   ComponentMethodRules,
   PaymentGatewayMode,
+  PaymentRepresentativeHistoryRecord,
   PaymentRepresentativeRecord,
   PaymentStorageUsageSummary,
   PortalSettingsRecord,
   ProfileRecord,
+  RepresentativeSettlementRecord,
+  RepresentativeSettlementStatus,
 } from '../types/portal';
 import { preparePaymentImageUpload } from '../utils/imageCompression';
 
@@ -196,6 +200,12 @@ export async function upsertPaymentRepresentativeAdmin(params: {
   upiId: string;
   qrStoragePath?: string | null;
   isActive: boolean;
+  studentProfileId?: string | null;
+  effectiveFrom?: string | null;
+  effectiveTo?: string | null;
+  qrDecodedUpi?: string | null;
+  destinationVerifiedByAdmin?: boolean;
+  changeReason?: string | null;
 }): Promise<PaymentRepresentativeRecord> {
   const supabase = requireSupabase();
   const { data, error } = await supabase.rpc('admin_upsert_payment_representative', {
@@ -206,9 +216,146 @@ export async function upsertPaymentRepresentativeAdmin(params: {
     p_upi_id: params.upiId,
     p_qr_storage_path: params.qrStoragePath ?? null,
     p_is_active: params.isActive,
+    p_student_profile_id: params.studentProfileId ?? null,
+    p_effective_from: params.effectiveFrom ?? null,
+    p_effective_to: params.effectiveTo ?? null,
+    p_qr_decoded_upi: params.qrDecodedUpi?.trim() || null,
+    p_destination_verified_by_admin: params.destinationVerifiedByAdmin ?? false,
+    p_change_reason: params.changeReason?.trim() || null,
   });
   if (error || !data) throw new Error(normErr(error));
   return data as PaymentRepresentativeRecord;
+}
+
+export async function fetchPaymentRepresentativeHistoryAdmin(): Promise<
+  PaymentRepresentativeHistoryRecord[]
+> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('payment_representative_history')
+    .select('*')
+    .order('changed_at', { ascending: false })
+    .limit(100);
+  if (error || !data) return [];
+  return data as PaymentRepresentativeHistoryRecord[];
+}
+
+export async function fetchRepresentativeSettlementsAdmin(): Promise<
+  RepresentativeSettlementRecord[]
+> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('representative_settlements')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error || !data) return [];
+  return data as RepresentativeSettlementRecord[];
+}
+
+export async function uploadSettlementProofAsset(
+  repId: string,
+  file: File
+): Promise<string> {
+  const fileErr = validatePaymentProofFile(file);
+  if (fileErr) {
+    throw new Error(fileErr);
+  }
+  const supabase = requireSupabase();
+  const prepared = await preparePaymentImageUpload(file);
+  const ext = prepared.name.split('.').pop()?.toLowerCase() ?? 'jpg';
+  const safeExt = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) ? ext : 'jpg';
+  const objectPath = `settlements/${repId}-${Date.now()}.${safeExt}`;
+
+  const { error } = await supabase.storage
+    .from('payment-proofs')
+    .upload(objectPath, prepared, {
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+  if (error) {
+    throw new Error(`Could not upload settlement proof: ${error.message}`);
+  }
+  return objectPath;
+}
+
+export async function recordRepresentativeSettlementAdmin(params: {
+  representativeId: string;
+  periodStart: string;
+  periodEnd: string;
+  amountPaise: number;
+  transferMethod: 'upi_transfer' | 'bank_transfer' | 'cash' | 'other';
+  transferReference: string;
+  destinationAccount: string;
+  transferDate: string;
+  proofFile?: File | null;
+  proofStoragePath?: string | null;
+  remarks?: string | null;
+}): Promise<RepresentativeSettlementRecord> {
+  const supabase = requireSupabase();
+  let finalProofPath = params.proofStoragePath ?? null;
+  if (params.proofFile) {
+    finalProofPath = await uploadSettlementProofAsset(
+      params.representativeId,
+      params.proofFile
+    );
+  }
+  const { data, error } = await supabase.rpc('admin_record_representative_settlement', {
+    p_representative_id: params.representativeId,
+    p_collection_period_start: params.periodStart,
+    p_collection_period_end: params.periodEnd,
+    p_amount_paise: params.amountPaise,
+    p_transfer_date: params.transferDate,
+    p_transfer_reference: params.transferReference,
+    p_destination_account: params.destinationAccount,
+    p_transfer_method: params.transferMethod,
+    p_proof_storage_path: finalProofPath,
+    p_remarks: params.remarks?.trim() || null,
+  });
+  if (error || !data) throw new Error(normErr(error));
+  return data as RepresentativeSettlementRecord;
+}
+
+export async function verifyRepresentativeSettlementAdmin(params: {
+  settlementId: string;
+  status: Extract<RepresentativeSettlementStatus, 'verified' | 'disputed'>;
+  remarks?: string | null;
+}): Promise<RepresentativeSettlementRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_verify_representative_settlement', {
+    p_settlement_id: params.settlementId,
+    p_status: params.status,
+    p_remarks: params.remarks?.trim() || null,
+  });
+  if (error || !data) throw new Error(normErr(error));
+  return data as RepresentativeSettlementRecord;
+}
+
+/**
+ * Progressive enhancement using browser BarcodeDetector (Chromium/Edge/Android) to extract
+ * a UPI payload from an uploaded QR image for mismatch warnings before admin confirmation.
+ */
+export async function decodeQrTextFromImageFile(file: File): Promise<string | null> {
+  try {
+    const g = globalThis as unknown as {
+      BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+        detect: (src: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+      };
+      createImageBitmap?: (blob: Blob) => Promise<ImageBitmap>;
+    };
+    if (!g.BarcodeDetector || !g.createImageBitmap) return null;
+    const detector = new g.BarcodeDetector({ formats: ['qr_code'] });
+    const bitmap = await g.createImageBitmap(file);
+    try {
+      const codes = await detector.detect(bitmap);
+      return codes.find((c) => c.rawValue)?.rawValue ?? null;
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    return null;
+  }
 }
 
 export async function upsertCentralCollectionAccountAdmin(params: {

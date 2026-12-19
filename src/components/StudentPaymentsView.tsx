@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  Copy,
   CreditCard,
   FileSpreadsheet,
   FileText,
@@ -10,6 +11,7 @@ import {
   Info,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Upload,
   Users,
   X,
@@ -17,9 +19,11 @@ import {
 import {
   Button,
   Input,
+  Modal,
   ResponsiveTable,
   Select,
   StatusBadge,
+  Textarea,
   useToast,
   type TableColumn,
 } from '../design-system';
@@ -28,6 +32,7 @@ import {
   COMMITTEE_NAME,
   MONTHLY_FIXED_CHARGES_PAISE,
   REDUCTION_CREDIT_PER_DAY_PAISE,
+  buildUpiPaymentUri,
   canDownloadReceipt,
   computeFlexiblePaymentOptions,
   formatBillingMonth,
@@ -54,15 +59,19 @@ import {
   cancelInitiatedPaymentAttempt,
   createOnlinePaymentOrder,
   fetchMonthlyStatementData,
+  fetchMyRepresentativeCollections,
+  studentResubmitCorrectedPayment,
   submitUpiQrPayment,
   verifyOnlinePaymentCallback,
 } from '../services/studentService';
+import { generateQrDataUrl } from '../utils/qrCode';
 import type {
   AuthSession,
   CentralCollectionAccountRecord,
   MessFeeConfigurationRecord,
   MonthlyAccountRecord,
   MonthlyStatementPayload,
+  MyRepresentativeCollectionsPayload,
   PaymentComponent,
   PaymentReceiptRecord,
   PaymentRecord,
@@ -125,7 +134,9 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
   onOpenReceipt,
 }) => {
   const { showToast } = useToast();
-  const [studentSection, setStudentSection] = useState<'pay' | 'history' | 'receipts'>('pay');
+  const [studentSection, setStudentSection] = useState<
+    'pay' | 'history' | 'receipts' | 'rep_collections'
+  >('pay');
   const [selectedMethod, setSelectedMethod] = useState<'gateway' | 'bank_qr' | 'rep_qr'>('rep_qr');
   const [selectedComponent, setSelectedComponent] =
     useState<PaymentComponent>('both');
@@ -142,7 +153,34 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
   const [paymentDateInput, setPaymentDateInput] = useState(() =>
     new Date().toISOString().slice(0, 10)
   );
+  const [studentRemarksInput, setStudentRemarksInput] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
   const [submittedConfirmationMsg, setSubmittedConfirmationMsg] = useState<string | null>(null);
+  const [submittedSummaryCard, setSubmittedSummaryCard] = useState<{
+    amountPaise: number;
+    utr: string;
+    componentLabel: string;
+    recipientLabel: string;
+    paymentDate: string;
+  } | null>(null);
+
+  // Scoped Rep Collections view (only populated if active assigned batch rep)
+  const [myRepCollections, setMyRepCollections] =
+    useState<MyRepresentativeCollectionsPayload | null>(null);
+
+  // Correction Resubmission modal
+  const [resubmitTarget, setResubmitTarget] = useState<PaymentRecord | null>(null);
+  const [resubmitUtr, setResubmitUtr] = useState('');
+  const [resubmitDate, setResubmitDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [resubmitProofFile, setResubmitProofFile] = useState<File | null>(null);
+  const [resubmitRemarks, setResubmitRemarks] = useState('');
+  const [resubmitBusy, setResubmitBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -155,6 +193,15 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
       })
       .catch(() => {
         // Non-blocking fallback
+      });
+    fetchMyRepresentativeCollections()
+      .then((payload) => {
+        if (active && payload.is_representative) {
+          setMyRepCollections(payload);
+        }
+      })
+      .catch(() => {
+        // Not a rep or unavailable
       });
     return () => {
       active = false;
@@ -420,14 +467,15 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
 
     setUpiSubmitting(true);
     try {
+      const compToSend = activeInitiatedAttempt
+        ? activeInitiatedAttempt.payment_component ?? activeOption.component
+        : activeOption.component;
       await submitUpiQrPayment({
         studentId: session.userId,
         monthlyAccountId: currentAccount.id,
         upiUtr,
         proofFile,
-        paymentComponent: activeInitiatedAttempt
-          ? activeInitiatedAttempt.payment_component ?? activeOption.component
-          : activeOption.component,
+        paymentComponent: compToSend,
         paymentId:
           activeInitiatedAttempt &&
           (activeInitiatedAttempt.payment_method === 'dynamic_upi_qr' ||
@@ -441,10 +489,32 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
           channelToSend === 'rep_qr' ? selectedRecipient?.id : undefined,
         centralAccountId:
           channelToSend === 'cc_qr' ? selectedRecipient?.id : undefined,
+        idempotencyKey,
+        studentRemarks: studentRemarksInput.trim() || undefined,
       });
 
+      const recipientTitle =
+        channelToSend === 'bank_qr'
+          ? 'Direct Bank QR'
+          : selectedRepObj
+          ? `${selectedRepObj.full_name} (Rep ${selectedRepObj.slot_number === 1 ? 'A' : 'B'})`
+          : selectedCcObj?.display_name ?? 'CC — Central Collection';
+
+      setSubmittedSummaryCard({
+        amountPaise: activeOption.amountPaise,
+        utr: upiUtr.trim().toUpperCase(),
+        componentLabel: activeOption.label,
+        recipientLabel: recipientTitle,
+        paymentDate: paymentDateInput,
+      });
       setUpiUtr('');
       setProofFile(null);
+      setStudentRemarksInput('');
+      setIdempotencyKey(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      );
       setSubmittedConfirmationMsg(
         'Your payment proof has been submitted. Your payment will be credited after admin verification.'
       );
@@ -462,6 +532,57 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
       setUpiError(msg);
     } finally {
       setUpiSubmitting(false);
+    }
+  };
+
+  const openResubmitModal = (pay: PaymentRecord) => {
+    setResubmitTarget(pay);
+    setResubmitUtr(pay.upi_utr ?? '');
+    setResubmitDate(
+      (pay.user_submitted_paid_at ?? pay.paid_at ?? pay.created_at).slice(0, 10)
+    );
+    setResubmitProofFile(null);
+    setResubmitRemarks(pay.student_remarks ?? '');
+  };
+
+  const handleConfirmResubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resubmitTarget) return;
+    if (!isValidUpiUtr(resubmitUtr)) {
+      showToast({
+        tone: 'warning',
+        title: 'Invalid UTR format',
+        description: 'Enter an 8–40 character alphanumeric UTR reference.',
+      });
+      return;
+    }
+    setResubmitBusy(true);
+    try {
+      await studentResubmitCorrectedPayment({
+        studentId: session.userId,
+        monthlyAccountId: resubmitTarget.monthly_account_id,
+        paymentId: resubmitTarget.id,
+        upiUtr: resubmitUtr,
+        proofFile: resubmitProofFile,
+        submittedAmountPaise: resubmitTarget.amount_paise,
+        paidAt: `${resubmitDate || new Date().toISOString().slice(0, 10)}T12:00:00+05:30`,
+        studentRemarks: resubmitRemarks.trim() || undefined,
+      });
+      setResubmitTarget(null);
+      await onRefresh();
+      showToast({
+        tone: 'success',
+        title: 'Corrected details resubmitted',
+        description: 'Your payment has returned to Pending Verification for admin review.',
+      });
+    } catch (err) {
+      showToast({
+        tone: 'warning',
+        title: 'Resubmission failed',
+        description: err instanceof Error ? err.message : 'Unable to resubmit.',
+      });
+    } finally {
+      setResubmitBusy(false);
     }
   };
 
@@ -702,6 +823,22 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
                 Awaiting admin verification.
               </p>
             )}
+            {row.payment_status === 'correction_required' && (
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                {row.correction_request_note && (
+                  <p className="text-xs text-[#8A6727] font-medium">
+                    Correction needed: {row.correction_request_note}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openResubmitModal(row)}
+                  className="text-xs font-semibold text-[#142238] underline cursor-pointer"
+                >
+                  Correct &amp; Resubmit Details
+                </button>
+              </div>
+            )}
             {row.payment_status === 'rejected' && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 {row.rejection_reason && (
@@ -883,14 +1020,86 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
       ? visibility.centralAccounts.find((c) => c.id === selectedRecipient.id) ?? null
       : null;
 
+  const activeQrUpi = useMemo(() => {
+    const targetUpi =
+      selectedMethod === 'bank_qr'
+        ? settings?.official_upi_id ?? ''
+        : selectedRepObj?.upi_id ?? selectedCcObj?.upi_id ?? '';
+    const targetName =
+      selectedMethod === 'bank_qr'
+        ? settings?.official_upi_payee_name ?? COMMITTEE_NAME
+        : selectedRepObj?.full_name ?? selectedCcObj?.display_name ?? COMMITTEE_NAME;
+    if (!targetUpi.trim() || activeOption.amountPaise <= 0) return null;
+    try {
+      const uri = buildUpiPaymentUri({
+        upiId: targetUpi,
+        payeeName: targetName,
+        amountPaise: activeOption.amountPaise,
+        referenceNote: currentAccount?.billing_month ?? 'Mess Fee',
+      });
+      return {
+        upiId: targetUpi.trim(),
+        uri,
+        dataUrl: generateQrDataUrl(uri, 160),
+      };
+    } catch {
+      return null;
+    }
+  }, [
+    selectedMethod,
+    settings?.official_upi_id,
+    settings?.official_upi_payee_name,
+    selectedRepObj,
+    selectedCcObj,
+    activeOption.amountPaise,
+    currentAccount?.billing_month,
+  ]);
+
+  const correctionPayments = useMemo(
+    () => payments.filter((p) => p.payment_status === 'correction_required'),
+    [payments]
+  );
+
   return (
     <div className="space-y-6">
+      {correctionPayments.length > 0 && (
+        <div className="rounded-2xl bg-[#F9F3E6] border border-[#C8AD7F] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 text-[#6F5524]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#8A6727]" />
+            <div>
+              <p className="font-semibold text-[#142238]">
+                Action Required: {correctionPayments.length} payment submission(s) need corrected details
+              </p>
+              <p className="mt-0.5">
+                {correctionPayments[0]?.correction_request_note ??
+                  'Mess Office requested a corrected UTR reference or clearer screenshot.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => openResubmitModal(correctionPayments[0])}
+          >
+            Correct &amp; Resubmit Now
+          </Button>
+        </div>
+      )}
+
       {/* Mobile-First Student Payment Sub-Navigation */}
       <div className="bg-white border border-[#142238]/10 rounded-2xl p-2 flex flex-wrap gap-1.5">
         {[
           { id: 'pay' as const, label: 'Pay Mess Fee' },
           { id: 'history' as const, label: `Payment History (${payments.length})` },
           { id: 'receipts' as const, label: `Receipts (${verifiedReceipts.length})` },
+          ...(myRepCollections?.is_representative
+            ? [
+                {
+                  id: 'rep_collections' as const,
+                  label: 'My Rep Collections (Read-Only)',
+                },
+              ]
+            : []),
         ].map((t) => (
           <button
             key={t.id}
@@ -1126,8 +1335,28 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
           {submittedConfirmationMsg && (
             <div className="mt-4 rounded-xl bg-[#EEF4EF] border border-[#9DBBA5]/60 p-4 flex items-start gap-2.5 text-xs text-[#245235]">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>
+              <div className="flex-1 space-y-1.5">
                 <p className="font-semibold">{submittedConfirmationMsg}</p>
+                {submittedSummaryCard && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-lg bg-white/80 border border-[#9DBBA5]/40 text-[#202A36] tabular-nums">
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Amount Submitted</span>
+                      <strong>{formatINR(submittedSummaryCard.amountPaise)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">UTR Reference</span>
+                      <strong className="font-mono">{submittedSummaryCard.utr}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Channel / Recipient</span>
+                      <strong>{submittedSummaryCard.recipientLabel}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Payment Date</span>
+                      <strong>{submittedSummaryCard.paymentDate}</strong>
+                    </div>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => setStudentSection('history')}
@@ -1384,10 +1613,44 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
                             {formatINR(activeOption.amountPaise)}
                           </strong>
                         </p>
+                        {activeQrUpi && (
+                          <div className="pt-1 flex flex-wrap items-center gap-2">
+                            <a
+                              href={activeQrUpi.uri}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#142238] text-white font-medium"
+                            >
+                              <Smartphone className="w-3 h-3" />
+                              Pay via UPI App
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(activeQrUpi.upiId);
+                                showToast({ tone: 'info', title: 'UPI ID copied', description: activeQrUpi.upiId });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#142238]/15 text-[#142238] font-medium cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              Copy UPI ID
+                            </button>
+                          </div>
+                        )}
                         <p className="text-[#5F6B78]">
-                          Scan this QR in any UPI app, pay exact amount, and submit your UTR &amp; screenshot below for Mess Office verification.
+                          Scan this QR in any UPI app, confirm the prefilled amount matches your selected fee, and submit your UTR &amp; screenshot below. UPI apps may permit editing prefilled amounts; final credit happens only after verified receipt of exact funds by the Mess Office.
                         </p>
                       </div>
+                      {activeQrUpi && (
+                        <div className="flex flex-col items-center shrink-0">
+                          <img
+                            src={activeQrUpi.dataUrl}
+                            alt="Prefilled UPI payment QR"
+                            className="w-28 h-28 rounded-lg bg-white border border-[#142238]/15 p-1"
+                          />
+                          <span className="text-[10px] text-[#5F6B78] mt-1 text-center">
+                            Prefilled UPI QR · Verification Required
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1426,6 +1689,13 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
                       }}
                       helperText="Enter the exact 8–40 character alphanumeric UTR shown in your UPI app."
                       required
+                    />
+
+                    <Input
+                      label="Remarks / Note (Optional)"
+                      placeholder="e.g., Paid via GPay for April fixed fee"
+                      value={studentRemarksInput}
+                      onChange={(e) => setStudentRemarksInput(e.target.value)}
                     />
 
                     <div className="space-y-1.5">
@@ -1536,10 +1806,44 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
                           {formatINR(activeOption.amountPaise)}
                         </span>
                       </p>
+                      {activeQrUpi && (
+                        <div className="pt-1 flex flex-wrap items-center gap-2">
+                          <a
+                            href={activeQrUpi.uri}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#142238] text-white font-medium"
+                          >
+                            <Smartphone className="w-3 h-3" />
+                            Pay via UPI App
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(activeQrUpi.upiId);
+                              showToast({ tone: 'info', title: 'UPI ID copied', description: activeQrUpi.upiId });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#142238]/15 text-[#142238] font-medium cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy UPI ID
+                          </button>
+                        </div>
+                      )}
                       <p className="text-[#5F6B78] leading-relaxed">
                         {settings?.payment_instructions}
                       </p>
                     </div>
+                    {activeQrUpi && (
+                      <div className="flex flex-col items-center shrink-0">
+                        <img
+                          src={activeQrUpi.dataUrl}
+                          alt="Prefilled Direct Bank UPI QR"
+                          className="w-28 h-28 rounded-lg bg-white border border-[#142238]/15 p-1"
+                        />
+                        <span className="text-[10px] text-[#5F6B78] mt-1 text-center">
+                          Prefilled UPI QR · Verification Required
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {upiError && (
@@ -1810,6 +2114,7 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
               <option value="all">All Statuses</option>
               <option value="verified">Successful</option>
               <option value="pending_verification">Pending Verification</option>
+              <option value="correction_required">Correction Required</option>
               <option value="initiated">Initiated</option>
               <option value="failed">Failed</option>
               <option value="rejected">Rejected</option>
@@ -2092,6 +2397,173 @@ export const StudentPaymentsView: React.FC<StudentPaymentsViewProps> = ({
           )}
         </section>
       )}
+
+      {/* SECTION 4: MY REPRESENTATIVE COLLECTIONS (Read-Only for Active Batch Reps) */}
+      {studentSection === 'rep_collections' && myRepCollections?.is_representative && (
+        <section className="space-y-4">
+          <div className="rounded-2xl bg-white border border-[#142238]/10 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="font-editorial text-xl text-[#142238]">
+                  My Batch Representative Collections (Read-Only)
+                </h2>
+                <p className="text-xs text-[#5F6B78] mt-0.5">
+                  Scoped custody view showing verified collections, admin settlements, and remaining balance held for your assigned batch slot. Admin verification remains strictly with the Mess Office.
+                </p>
+              </div>
+              <StatusBadge tone="approved" label="Assigned Representative" />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {myRepCollections.representatives.map((rep) => (
+                <div
+                  key={rep.id}
+                  className="p-4 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-2 text-xs"
+                >
+                  <div className="flex justify-between items-center">
+                    <strong className="text-sm text-[#142238]">
+                      {rep.batch_name ?? 'Batch'} · Slot {rep.slot_number}
+                    </strong>
+                    <span className="font-mono text-[#5F6B78]">{rep.upi_id}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 tabular-nums">
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Verified Collected</span>
+                      <strong className="text-[#245235]">{formatINR(rep.verified_collected_paise)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Pending Queue</span>
+                      <strong className="text-[#6F5524]">{formatINR(rep.pending_paise)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Settled to Office</span>
+                      <strong className="text-[#142238]">{formatINR(rep.settled_paise)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#5F6B78] block">Remaining Held</span>
+                      <strong className="text-[#142238]">{formatINR(rep.remaining_paise)}</strong>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="overflow-x-auto pt-2">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#142238]/10 text-[11px] uppercase text-[#5F6B78]">
+                    <th className="py-2 px-3">Student (Masked)</th>
+                    <th className="py-2 px-3">Fee Component</th>
+                    <th className="py-2 px-3">Reference</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#142238]/8">
+                  {myRepCollections.payments.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-[#5F6B78]">
+                        No student submissions recorded against your representative QR yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    myRepCollections.payments.map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-2 px-3">
+                          <div className="font-medium text-[#142238]">{p.masked_student_name}</div>
+                          <div className="text-[11px] font-mono text-[#5F6B78]">{p.masked_reg_no}</div>
+                        </td>
+                        <td className="py-2 px-3">{p.payment_component}</td>
+                        <td className="py-2 px-3 font-mono">{p.masked_utr ?? '—'}</td>
+                        <td className="py-2 px-3 text-right tabular-nums font-semibold">
+                          {formatINR(p.amount_paise)}
+                        </td>
+                        <td className="py-2 px-3">
+                          <StatusBadge
+                            tone={paymentStatusToBadgeTone(p.payment_status)}
+                            label={formatPaymentStatusLabel(p.payment_status)}
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-[#5F6B78] tabular-nums">
+                          {formatShortDate(p.paid_at ?? p.created_at)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Correction Resubmission Modal */}
+      <Modal
+        open={Boolean(resubmitTarget)}
+        onClose={() => !resubmitBusy && setResubmitTarget(null)}
+        title="Correct & Resubmit Payment Proof"
+        subtitle="Update your UTR reference, date, or screenshot as requested by the Mess Office."
+      >
+        {resubmitTarget && (
+          <form onSubmit={handleConfirmResubmit} className="space-y-3.5 text-xs">
+            <div className="p-3 rounded-xl bg-[#F9F3E6] border border-[#C8AD7F] text-[#6F5524]">
+              <strong>Admin Correction Request:</strong>{' '}
+              {resubmitTarget.correction_request_note ??
+                'Please verify your UTR / screenshot and resubmit.'}
+            </div>
+            <Input
+              label="Corrected UTR / Reference Number"
+              value={resubmitUtr}
+              onChange={(e) => setResubmitUtr(e.target.value)}
+              required
+            />
+            <Input
+              label="Payment Date"
+              type="date"
+              value={resubmitDate}
+              onChange={(e) => setResubmitDate(e.target.value)}
+              required
+            />
+            <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-1.5">
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#142238]/15 font-medium text-[#142238] cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {resubmitProofFile
+                    ? resubmitProofFile.name
+                    : 'Upload Updated Screenshot (Optional if unchanged)'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => setResubmitProofFile(e.target.files?.[0] ?? null)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            <Textarea
+              id="resubmit-remarks"
+              label="Clarification Note for Mess Office (Optional)"
+              rows={2}
+              value={resubmitRemarks}
+              onChange={(e) => setResubmitRemarks(e.target.value)}
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={resubmitBusy}
+                onClick={() => setResubmitTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" loading={resubmitBusy}>
+                Resubmit for Verification
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
       <MonthlyStatementModal
         statement={activeStatement}
         onClose={() => setActiveStatement(null)}

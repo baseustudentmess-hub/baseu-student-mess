@@ -9,6 +9,7 @@ import {
   formatShortDate,
 } from '../domain/finance';
 import type { PaymentReceiptRecord } from '../types/portal';
+import { generateQrDataUrl } from '../utils/qrCode';
 
 interface DigitalReceiptModalProps {
   receipt: PaymentReceiptRecord | null;
@@ -36,6 +37,15 @@ function componentDisplayLabel(comp?: string): string {
   }
 }
 
+function buildVerificationUrl(receipt: PaymentReceiptRecord): string | null {
+  if (!receipt.verification_token) return null;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://baseu-student-mess.vercel.app';
+  return `${origin}/verify-receipt?token=${encodeURIComponent(receipt.verification_token)}`;
+}
+
 function buildPrintableReceiptHtml(
   receipt: PaymentReceiptRecord,
   fixedChargePaise?: number,
@@ -45,6 +55,16 @@ function buildPrintableReceiptHtml(
   const amountLabel = formatINR(receipt.amount_paise);
   const methodLabel = formatPaymentMethodLabel(receipt.payment_method);
   const paidDateLabel = formatShortDate(receipt.paid_at);
+  const verifiedDateLabel = receipt.verified_at ? formatShortDate(receipt.verified_at) : paidDateLabel;
+  const verifyUrl = buildVerificationUrl(receipt);
+  let qrDataUrl: string | null = null;
+  if (verifyUrl) {
+    try {
+      qrDataUrl = generateQrDataUrl(verifyUrl, 128);
+    } catch {
+      qrDataUrl = null;
+    }
+  }
   const comp = receipt.payment_component ?? 'both';
   const compLabel = componentDisplayLabel(comp);
   const breakdownLabel =
@@ -99,14 +119,18 @@ function buildPrintableReceiptHtml(
       <tr><td class="label">Receipt Number</td><td class="val">${escapeHtml(receipt.receipt_number)}</td></tr>
       <tr><td class="label">Student Name</td><td class="val">${escapeHtml(receipt.student_name)}</td></tr>
       <tr><td class="label">Student ID</td><td class="val">${escapeHtml(receipt.student_roll_no)}</td></tr>
+      ${receipt.batch_name_snapshot ? `<tr><td class="label">Batch</td><td class="val">${escapeHtml(receipt.batch_name_snapshot)}</td></tr>` : ''}
       <tr><td class="label">Billing Month</td><td class="val">${escapeHtml(monthLabel)}</td></tr>
       <tr><td class="label">Fee Component</td><td class="val">${escapeHtml(compLabel)}</td></tr>
       <tr><td class="label">Payment Method</td><td class="val">${escapeHtml(methodLabel)}</td></tr>
+      ${receipt.recipient_label_snapshot ? `<tr><td class="label">Recipient / Representative</td><td class="val">${escapeHtml(receipt.recipient_label_snapshot)}</td></tr>` : ''}
       <tr><td class="label">Transaction Reference</td><td class="val">${escapeHtml(receipt.transaction_reference)}</td></tr>
       <tr><td class="label">Payment Date</td><td class="val">${escapeHtml(paidDateLabel)}</td></tr>
-      <tr><td class="label">Verification Status</td><td class="val">${escapeHtml(receipt.verification_status ?? 'Verified')}</td></tr>
+      <tr><td class="label">Verified Date</td><td class="val">${escapeHtml(verifiedDateLabel)}</td></tr>
+      <tr><td class="label">Verification Status</td><td class="val">${escapeHtml(receipt.verification_status ?? 'Verified')}${receipt.is_corrected ? ' (Linked Correction)' : ''}</td></tr>
       <tr><td class="label">Breakdown</td><td class="val">${escapeHtml(breakdownLabel)}</td></tr>
     </table>
+    ${qrDataUrl ? `<div style="margin-top:20px;display:flex;align-items:center;gap:14px;padding:12px;border:1px solid rgba(20,34,56,0.12);border-radius:8px;background:#F7F7F3;"><img src="${qrDataUrl}" alt="Verification QR" style="width:76px;height:76px;"/><div style="font-family:system-ui,sans-serif;font-size:11px;color:#5F6B78;"><strong style="color:#142238;display:block;margin-bottom:2px;">Digital Receipt Verification QR</strong>Scan to confirm authenticity at <span style="font-family:monospace;">/verify-receipt</span></div></div>` : ''}
     <p class="footer">
       Official digital receipt issued by ${escapeHtml(receipt.committee_name ?? COMMITTEE_NAME)} after server-side payment verification.
       Reduction credits from approved absence days are applied separately as top-ups to the following month's food wallet.
@@ -222,6 +246,14 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                 {receipt.student_roll_no}
               </span>
             </div>
+            {receipt.batch_name_snapshot && (
+              <div className="py-2.5 flex justify-between gap-4">
+                <span className="text-[#5F6B78]">Batch</span>
+                <span className="font-medium text-[#142238] text-right">
+                  {receipt.batch_name_snapshot}
+                </span>
+              </div>
+            )}
             <div className="py-2.5 flex justify-between gap-4">
               <span className="text-[#5F6B78]">Billing Month</span>
               <span className="font-medium text-[#142238] text-right">
@@ -240,6 +272,14 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                 {formatPaymentMethodLabel(receipt.payment_method)}
               </span>
             </div>
+            {receipt.recipient_label_snapshot && (
+              <div className="py-2.5 flex justify-between gap-4">
+                <span className="text-[#5F6B78]">Recipient / Representative</span>
+                <span className="font-medium text-[#142238] text-right">
+                  {receipt.recipient_label_snapshot}
+                </span>
+              </div>
+            )}
             <div className="py-2.5 flex justify-between gap-4">
               <span className="text-[#5F6B78]">Transaction Reference</span>
               <span className="font-mono font-medium text-[#142238] text-right break-all">
@@ -252,7 +292,44 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                 {formatShortDate(receipt.paid_at)}
               </span>
             </div>
+            {receipt.verified_at && (
+              <div className="py-2.5 flex justify-between gap-4">
+                <span className="text-[#5F6B78]">Verified Date</span>
+                <span className="font-medium text-[#142238] tabular-nums text-right">
+                  {formatShortDate(receipt.verified_at)}
+                </span>
+              </div>
+            )}
           </div>
+
+          {(() => {
+            const vUrl = buildVerificationUrl(receipt);
+            if (!vUrl) return null;
+            let qrUrl: string | null = null;
+            try {
+              qrUrl = generateQrDataUrl(vUrl, 128);
+            } catch {
+              qrUrl = null;
+            }
+            if (!qrUrl) return null;
+            return (
+              <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3 flex items-center gap-3 text-xs">
+                <img
+                  src={qrUrl}
+                  alt="Receipt verification QR"
+                  className="w-20 h-20 rounded-lg bg-white border border-[#142238]/10 p-1 shrink-0"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-semibold text-[#142238]">
+                    Receipt Verification QR
+                  </p>
+                  <p className="text-[11px] text-[#5F6B78] leading-snug">
+                    Scan or visit <span className="font-mono">/verify-receipt</span> with this receipt token to verify authenticity without exposing private personal records.
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="flex items-start gap-2 text-[11px] text-[#5F6B78]">
             <ShieldCheck className="w-4 h-4 text-[#467E59] shrink-0 mt-0.5" />

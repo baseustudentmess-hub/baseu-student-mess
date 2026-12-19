@@ -389,6 +389,8 @@ export function formatPaymentStatusLabel(
       return 'Partially Paid';
     case 'pending_verification':
       return 'Pending Verification';
+    case 'correction_required':
+      return 'Correction Required';
     case 'pending':
       return 'Pending';
     case 'failed':
@@ -420,6 +422,7 @@ export function paymentStatusToBadgeTone(
     case 'initiated':
       return 'posted';
     case 'pending_verification':
+    case 'correction_required':
     case 'pending':
     case 'unpaid':
     case 'requested_by_admin':
@@ -486,6 +489,10 @@ export function resolveEffectiveReceipt(
     transaction_reference: eff.reference ?? receipt.transaction_reference,
     paid_at: eff.paidAt,
     is_corrected: true,
+    verification_token: receipt.verification_token ?? null,
+    batch_name_snapshot: receipt.batch_name_snapshot ?? null,
+    recipient_label_snapshot: receipt.recipient_label_snapshot ?? null,
+    verified_at: receipt.verified_at ?? null,
   };
 }
 
@@ -772,4 +779,188 @@ export function isDateRangeCancellable(
 ): boolean {
   if (status !== 'pending') return false;
   return isDateEligibleForReduction(fromDateISO, now);
+}
+
+/**
+ * Neutralizes spreadsheet formula injection in CSV exports (OWASP CSV Injection)
+ * by prefixing leading '=', '+', '-', '@', tab, or carriage-return characters
+ * (even after leading spaces) with a single apostrophe before RFC 4180 quoting.
+ */
+export function sanitizeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const trimmedStart = raw.replace(/^ +/, '');
+  const neutralized =
+    /^[=+\-@\t\r]/.test(raw) || /^[=+\-@\t\r]/.test(trimmedStart)
+      ? `'${raw}`
+      : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Validates standard UPI VPA format (local@psp), disallowing whitespace or invalid characters.
+ */
+export function isValidUpiId(rawUpiId: string): boolean {
+  const clean = rawUpiId.trim();
+  return /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(clean);
+}
+
+/**
+ * Builds an NPCI-compatible UPI payment URI kept strictly compact (<= 100 bytes)
+ * so qrCode.ts (Versions 2..6 EC M) encodes it deterministically without overflow.
+ */
+export function buildUpiPaymentUri(params: {
+  upiId: string;
+  payeeName: string;
+  amountPaise: number;
+  referenceNote?: string;
+}): string {
+  const pa = params.upiId.trim();
+  const pn = params.payeeName.trim().slice(0, 18) || 'BASEU Mess';
+  const am = (Math.max(0, Math.round(params.amountPaise)) / 100).toFixed(2);
+  const tn = (params.referenceNote ?? 'BASEU Mess Fee').trim().slice(0, 16);
+  const q = new URLSearchParams({ pa, pn, am, cu: 'INR', tn });
+  return `upi://pay?${q.toString()}`;
+}
+
+export function validatePaymentProofFile(file: {
+  name: string;
+  type?: string;
+  size: number;
+}): string | null {
+  const maxBytes = 2 * 1024 * 1024;
+  if (file.size <= 0) return 'Uploaded file is empty.';
+  if (file.size > maxBytes) {
+    return 'Proof image must be 2 MB or smaller (JPEG, PNG, or WebP).';
+  }
+  const cleanName = file.name.trim();
+  if (!cleanName || cleanName.includes('..') || cleanName.includes('/') || cleanName.includes('\\')) {
+    return 'Invalid file name.';
+  }
+  const ext = cleanName.split('.').pop()?.toLowerCase() ?? '';
+  const allowedExt = ['jpg', 'jpeg', 'png', 'webp'];
+  const allowedMime = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!allowedExt.includes(ext) && !(file.type && allowedMime.includes(file.type.toLowerCase()))) {
+    return 'Unsupported file format. Please upload JPG, PNG, or WebP.';
+  }
+  return null;
+}
+
+export interface ExpandedFinancialDashboardSummary {
+  grossVerifiedPaise: number;
+  correctionsNetDeltaPaise: number;
+  refundsTotalPaise: number;
+  netVerifiedPaise: number;
+  pendingVerificationPaise: number;
+  correctionRequiredCount: number;
+  paidStudentsCount: number;
+  partiallyPaidStudentsCount: number;
+  unpaidStudentsCount: number;
+  collectionRatePct: number;
+  dailyTrend: Array<{ date: string; amountPaise: number; count: number }>;
+  monthlyTrend: Array<{ billingMonth: string; expectedPaise: number; collectedPaise: number }>;
+}
+
+export function computeExpandedFinancialOverview(params: {
+  billingMonth: string;
+  accounts: MonthlyAccountRecord[];
+  payments: PaymentRecord[];
+  refunds?: Array<{ payment_id?: string; monthly_account_id?: string; refund_amount_paise: number; refund_status: string }>;
+}): ExpandedFinancialDashboardSummary {
+  const monthAccounts = params.accounts.filter((a) => a.billing_month === params.billingMonth);
+  const monthAccountIds = new Set(monthAccounts.map((a) => a.id));
+  const monthPayments = params.payments.filter((p) => monthAccountIds.has(p.monthly_account_id));
+
+  const settledPayments = monthPayments.filter((p) =>
+    ['verified', 'partially_refunded', 'refunded'].includes(p.payment_status)
+  );
+  const grossVerifiedPaise = settledPayments.reduce((sum, p) => sum + p.amount_paise, 0);
+  const correctionsNetDeltaPaise = settledPayments.reduce(
+    (sum, p) => sum + ((p.effective_amount_paise ?? p.amount_paise) - p.amount_paise),
+    0
+  );
+  const paymentIdsInMonth = new Set(monthPayments.map((p) => p.id));
+  const refundsTotalPaise = (params.refunds ?? [])
+    .filter(
+      (r) =>
+        r.refund_status === 'successful' &&
+        ((r.monthly_account_id && monthAccountIds.has(r.monthly_account_id)) ||
+          (r.payment_id && paymentIdsInMonth.has(r.payment_id)))
+    )
+    .reduce((sum, r) => sum + r.refund_amount_paise, 0);
+
+  const netVerifiedPaise = Math.max(0, grossVerifiedPaise + correctionsNetDeltaPaise - refundsTotalPaise);
+
+  const pendingVerificationPaise = monthPayments
+    .filter((p) => p.payment_status === 'pending_verification')
+    .reduce((sum, p) => sum + p.amount_paise, 0);
+  const correctionRequiredCount = monthPayments.filter(
+    (p) => p.payment_status === 'correction_required'
+  ).length;
+
+  let paidStudentsCount = 0;
+  let partiallyPaidStudentsCount = 0;
+  let unpaidStudentsCount = 0;
+  let totalPayablePaise = 0;
+  for (const acct of monthAccounts) {
+    totalPayablePaise += acct.amount_payable_paise ?? acct.fixed_charge_paise + acct.base_food_wallet_paise;
+    if (acct.payment_status === 'paid') paidStudentsCount += 1;
+    else if (acct.payment_status === 'partially_paid') partiallyPaidStudentsCount += 1;
+    else unpaidStudentsCount += 1;
+  }
+  const collectionRatePct =
+    totalPayablePaise > 0
+      ? Math.min(100, Math.round((netVerifiedPaise / totalPayablePaise) * 1000) / 10)
+      : 0;
+
+  const dailyMap = new Map<string, { amountPaise: number; count: number }>();
+  for (const p of settledPayments) {
+    const dt = (p.effective_paid_at ?? p.paid_at ?? p.created_at).slice(0, 10);
+    const cur = dailyMap.get(dt) ?? { amountPaise: 0, count: 0 };
+    cur.amountPaise += Math.max(0, p.effective_amount_paise ?? p.amount_paise);
+    cur.count += 1;
+    dailyMap.set(dt, cur);
+  }
+  const dailyTrend = Array.from(dailyMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-14)
+    .map(([date, v]) => ({ date, amountPaise: v.amountPaise, count: v.count }));
+
+  const acctByMonth = new Map<string, { expected: number; collected: number }>();
+  const acctMonthLookup = new Map<string, string>();
+  for (const a of params.accounts) {
+    acctMonthLookup.set(a.id, a.billing_month);
+    const cur = acctByMonth.get(a.billing_month) ?? { expected: 0, collected: 0 };
+    cur.expected += a.amount_payable_paise ?? a.fixed_charge_paise + a.base_food_wallet_paise;
+    acctByMonth.set(a.billing_month, cur);
+  }
+  for (const p of params.payments) {
+    if (!['verified', 'partially_refunded'].includes(p.payment_status)) continue;
+    const bm = acctMonthLookup.get(p.monthly_account_id);
+    if (!bm) continue;
+    const cur = acctByMonth.get(bm);
+    if (cur) cur.collected += Math.max(0, p.effective_amount_paise ?? p.amount_paise);
+  }
+  const monthlyTrend = Array.from(acctByMonth.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-6)
+    .map(([billingMonth, v]) => ({
+      billingMonth,
+      expectedPaise: v.expected,
+      collectedPaise: v.collected,
+    }));
+
+  return {
+    grossVerifiedPaise,
+    correctionsNetDeltaPaise,
+    refundsTotalPaise,
+    netVerifiedPaise,
+    pendingVerificationPaise,
+    correctionRequiredCount,
+    paidStudentsCount,
+    partiallyPaidStudentsCount,
+    unpaidStudentsCount,
+    collectionRatePct,
+    dailyTrend,
+    monthlyTrend,
+  };
 }

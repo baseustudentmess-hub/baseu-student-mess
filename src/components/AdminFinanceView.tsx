@@ -36,6 +36,7 @@ import {
   COMMITTEE_NAME,
   MONTHLY_FIXED_CHARGES_PAISE,
   canDownloadReceipt,
+  computeExpandedFinancialOverview,
   computeMonthlyReconciliation,
   formatBillingMonth,
   formatComponentStatusLabel,
@@ -318,6 +319,17 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
         payments
       ),
     [selectedMonth, allMonthlyAccounts, payments]
+  );
+
+  const expandedOverview = useMemo(
+    () =>
+      computeExpandedFinancialOverview({
+        billingMonth: selectedMonth,
+        accounts: allMonthlyAccounts,
+        payments,
+        refunds: paymentRefunds,
+      }),
+    [selectedMonth, allMonthlyAccounts, payments, paymentRefunds]
   );
 
   const componentMetrics = useMemo(() => {
@@ -1203,6 +1215,97 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
               Carry-forward: −{formatINR(componentMetrics.excessNegativeTotalPaise)}
             </p>
           </div>
+        </div>
+
+        {/* Gross vs Adjustments vs Refunds vs Net Strip & Trends */}
+        <div className="mt-4 pt-4 border-t border-[#142238]/8 space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/10">
+              <p className="text-[#5F6B78]">Gross Verified</p>
+              <p className="mt-1 font-semibold text-sm text-[#142238] tabular-nums">
+                {formatINR(expandedOverview.grossVerifiedPaise)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/10">
+              <p className="text-[#5F6B78]">Net Corrections</p>
+              <p className="mt-1 font-semibold text-sm text-[#142238] tabular-nums">
+                {expandedOverview.correctionsNetDeltaPaise >= 0 ? '+' : ''}
+                {formatINR(expandedOverview.correctionsNetDeltaPaise)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-[#FDF2F1]/70 border border-[#9E342D]/20">
+              <p className="text-[#9E342D]">Successful Refunds</p>
+              <p className="mt-1 font-semibold text-sm text-[#9E342D] tabular-nums">
+                -{formatINR(expandedOverview.refundsTotalPaise)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-[#142238] text-white">
+              <p className="text-white/75">Net Verified Collection</p>
+              <p className="mt-1 font-semibold text-sm tabular-nums">
+                {formatINR(expandedOverview.netVerifiedPaise)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-[#EEF4EF] border border-[#9DBBA5]/50">
+              <p className="text-[#245235]">Collection Rate</p>
+              <p className="mt-1 font-semibold text-sm text-[#245235] tabular-nums">
+                {expandedOverview.collectionRatePct.toFixed(1)}%
+              </p>
+              <p className="text-[10px] text-[#5F6B78] tabular-nums">
+                {expandedOverview.paidStudentsCount} paid · {expandedOverview.partiallyPaidStudentsCount} partial · {expandedOverview.unpaidStudentsCount} unpaid
+              </p>
+            </div>
+          </div>
+
+          {(expandedOverview.dailyTrend.length > 0 || expandedOverview.monthlyTrend.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+              {expandedOverview.monthlyTrend.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-2">
+                  <p className="font-semibold text-[#142238]">Monthly Collection Comparison</p>
+                  <div className="space-y-1.5">
+                    {expandedOverview.monthlyTrend.map((mt) => {
+                      const pct =
+                        mt.expectedPaise > 0
+                          ? Math.min(100, Math.round((mt.collectedPaise / mt.expectedPaise) * 100))
+                          : 0;
+                      return (
+                        <div key={mt.billingMonth} className="space-y-1">
+                          <div className="flex justify-between tabular-nums">
+                            <span className="text-[#5F6B78]">{formatBillingMonth(mt.billingMonth)}</span>
+                            <span className="font-medium text-[#142238]">
+                              {formatINR(mt.collectedPaise)} / {formatINR(mt.expectedPaise)} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-[#142238]/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#142238]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {expandedOverview.dailyTrend.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 space-y-2">
+                  <p className="font-semibold text-[#142238]">Recent Daily Verified Collections</p>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {expandedOverview.dailyTrend.map((dt) => (
+                      <div key={dt.date} className="flex items-center justify-between tabular-nums">
+                        <span className="text-[#5F6B78]">
+                          {formatShortDate(dt.date)} ({dt.count})
+                        </span>
+                        <span className="font-semibold text-[#245235]">
+                          {formatINR(dt.amountPaise)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

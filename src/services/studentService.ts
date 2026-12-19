@@ -1,11 +1,16 @@
 import { requireSupabase } from '../lib/supabase';
-import { getCurrentIstBillingMonth, normalizeUpiUtr } from '../domain/finance';
+import {
+  getCurrentIstBillingMonth,
+  normalizeUpiUtr,
+  validatePaymentProofFile,
+} from '../domain/finance';
 import { preparePaymentImageUpload } from '../utils/imageCompression';
 import type {
   MessFeeConfigurationRecord,
   MessRepresentativeRecord,
   MonthlyAccountRecord,
   MonthlyStatementPayload,
+  MyRepresentativeCollectionsPayload,
   NotificationLogRecord,
   PaymentAttemptRecord,
   PaymentComponent,
@@ -13,6 +18,7 @@ import type {
   PaymentRecord,
   PaymentRefundRecord,
   PortalSettingsRecord,
+  PublicReceiptVerificationResult,
   ReductionAttendanceAdjustmentRecord,
   ReductionBlockedDateRecord,
   ReductionRequestBatchRecord,
@@ -414,11 +420,17 @@ export async function submitUpiQrPayment(params: {
   paidAt?: string;
   representativeId?: string;
   centralAccountId?: string;
+  idempotencyKey?: string;
+  studentRemarks?: string;
 }): Promise<PaymentRecord> {
   const supabase = requireSupabase();
   let proofStoragePath: string | null = null;
 
   if (params.proofFile) {
+    const fileErr = validatePaymentProofFile(params.proofFile);
+    if (fileErr) {
+      throw new Error(fileErr);
+    }
     const preparedFile = await preparePaymentImageUpload(params.proofFile);
     const ext = preparedFile.name.split('.').pop()?.toLowerCase() ?? 'jpg';
     const safeExt = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) ? ext : 'jpg';
@@ -450,6 +462,8 @@ export async function submitUpiQrPayment(params: {
     p_paid_at: params.paidAt ?? new Date().toISOString(),
     p_representative_id: params.representativeId ?? null,
     p_central_account_id: params.centralAccountId ?? null,
+    p_idempotency_key: params.idempotencyKey ?? null,
+    p_student_remarks: params.studentRemarks?.trim() || null,
   });
 
   if (error || !data) {
@@ -457,6 +471,89 @@ export async function submitUpiQrPayment(params: {
   }
 
   return data as PaymentRecord;
+}
+
+export async function studentResubmitCorrectedPayment(params: {
+  studentId: string;
+  monthlyAccountId: string;
+  paymentId: string;
+  upiUtr: string;
+  proofFile?: File | null;
+  submittedAmountPaise?: number;
+  paidAt?: string;
+  studentRemarks?: string;
+}): Promise<PaymentRecord> {
+  const supabase = requireSupabase();
+  let proofStoragePath: string | null = null;
+
+  if (params.proofFile) {
+    const fileErr = validatePaymentProofFile(params.proofFile);
+    if (fileErr) {
+      throw new Error(fileErr);
+    }
+    const preparedFile = await preparePaymentImageUpload(params.proofFile);
+    const ext = preparedFile.name.split('.').pop()?.toLowerCase() ?? 'jpg';
+    const safeExt = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) ? ext : 'jpg';
+    const objectPath = `${params.studentId}/${params.monthlyAccountId}-corr-${Date.now()}.${safeExt}`;
+
+    const { error: uploadErr } = await supabase.storage
+      .from('payment-proofs')
+      .upload(objectPath, preparedFile, {
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (uploadErr) {
+      throw new Error(`Could not upload updated payment proof: ${uploadErr.message}`);
+    }
+    proofStoragePath = objectPath;
+  }
+
+  const { data, error } = await supabase.rpc('student_resubmit_corrected_payment', {
+    p_payment_id: params.paymentId,
+    p_upi_utr: normalizeUpiUtr(params.upiUtr),
+    p_proof_storage_path: proofStoragePath,
+    p_paid_at: params.paidAt ?? new Date().toISOString(),
+    p_student_remarks: params.studentRemarks?.trim() || null,
+  });
+
+  if (error || !data) {
+    throw new Error(normalizeStudentRpcError(error));
+  }
+  return data as PaymentRecord;
+}
+
+export async function publicVerifyMessReceipt(
+  token: string
+): Promise<PublicReceiptVerificationResult> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('public_verify_mess_receipt', {
+    p_verification_token: token.trim(),
+  });
+  if (error || !data) {
+    const rawMsg = normalizeStudentRpcError(error);
+    if (/schema cache|PGRST202|Could not find the function/i.test(rawMsg)) {
+      throw new Error(
+        'Public receipt verification is awaiting database activation (Migration 0018). Please contact the Mess Office or verify again shortly.'
+      );
+    }
+    throw new Error(rawMsg);
+  }
+  return data as PublicReceiptVerificationResult;
+}
+
+export async function fetchMyRepresentativeCollections(): Promise<MyRepresentativeCollectionsPayload> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('get_my_representative_collections');
+  if (error || !data) {
+    return {
+      is_representative: false,
+      representatives: [],
+      payments: [],
+      settlements: [],
+    };
+  }
+  return data as MyRepresentativeCollectionsPayload;
 }
 
 export async function createOnlinePaymentOrder(

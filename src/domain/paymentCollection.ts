@@ -6,10 +6,12 @@ import type {
   MonthlyAccountRecord,
   PaymentChannelMethod,
   PaymentComponent,
+  PaymentReceiptRecord,
   PaymentRecord,
   PaymentRepresentativeRecord,
   PortalSettingsRecord,
   ProfileRecord,
+  RepresentativeSettlementRecord,
 } from '../types/portal';
 import {
   formatINR,
@@ -17,6 +19,7 @@ import {
   formatPaymentStatusLabel,
   formatShortDate,
   getEffectivePaymentSnapshot,
+  sanitizeCsvCell,
 } from './finance';
 
 export const DEFAULT_COMPONENT_METHOD_RULES: ComponentMethodRules = {
@@ -426,7 +429,10 @@ export type PaymentReportType =
   | 'pending_verification'
   | 'approved_payments'
   | 'rejected_payments'
-  | 'outstanding_fees';
+  | 'outstanding_fees'
+  | 'corrections_reversals'
+  | 'rep_settlements'
+  | 'receipt_register';
 
 export interface PaymentReportRow {
   paymentId: string;
@@ -448,6 +454,7 @@ export interface PaymentReportRow {
   utrNumber: string;
   gatewayTransactionId: string;
   paymentDate: string;
+  paymentDateIso: string;
   verificationStatus: string;
   rawStatus: string;
   verifiedBy: string;
@@ -504,6 +511,7 @@ export function buildPaymentReportRows(params: {
       utrNumber: p.upi_utr ?? p.effective_reference ?? '—',
       gatewayTransactionId: p.gateway_payment_id ?? p.gateway_order_id ?? '—',
       paymentDate: effectivePaidAt ? formatShortDate(effectivePaidAt) : '—',
+      paymentDateIso: effectivePaidAt ? String(effectivePaidAt).slice(0, 10) : '',
       verificationStatus: formatPaymentStatusLabel(p.payment_status),
       rawStatus: p.payment_status,
       verifiedBy:
@@ -538,26 +546,25 @@ export function buildPaymentReportCsv(params: {
   generatedAt?: Date;
 }): string {
   const { title, rows, generatedAt = new Date() } = params;
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const totalPaise = rows.reduce((s, r) => s + r.amountPaise, 0);
   const approvedPaise = rows
     .filter((r) => r.rawStatus === 'verified' || r.rawStatus === 'partially_refunded')
     .reduce((s, r) => s + r.amountPaise, 0);
 
   const lines: string[] = [
-    [esc(`BASE University — Student-Run Mess Committee: ${title}`)].join(','),
+    [sanitizeCsvCell(`BASE University — Student-Run Mess Committee: ${title}`)].join(','),
     [
-      esc('Generated Date'),
-      esc(formatShortDate(generatedAt.toISOString())),
-      esc('Total Records'),
-      esc(rows.length),
-      esc('Total Amount'),
-      esc(formatINR(totalPaise)),
-      esc('Approved Amount'),
-      esc(formatINR(approvedPaise)),
+      sanitizeCsvCell('Generated Date'),
+      sanitizeCsvCell(formatShortDate(generatedAt.toISOString())),
+      sanitizeCsvCell('Total Records'),
+      sanitizeCsvCell(rows.length),
+      sanitizeCsvCell('Total Amount'),
+      sanitizeCsvCell(formatINR(totalPaise)),
+      sanitizeCsvCell('Approved Amount'),
+      sanitizeCsvCell(formatINR(approvedPaise)),
     ].join(','),
     '',
-    REQUIRED_EXPORT_HEADERS.map(esc).join(','),
+    REQUIRED_EXPORT_HEADERS.map(sanitizeCsvCell).join(','),
   ];
 
   for (const r of rows) {
@@ -578,10 +585,126 @@ export function buildPaymentReportCsv(params: {
         r.verifiedBy,
         r.verificationDate,
       ]
-        .map(esc)
+        .map(sanitizeCsvCell)
         .join(',')
     );
   }
 
   return lines.join('\r\n');
+}
+
+export interface RepresentativeSettlementSummaryRow {
+  representativeId: string;
+  fullName: string;
+  regNo: string;
+  upiId: string;
+  batchId: string;
+  batchName: string;
+  verifiedCollectedPaise: number;
+  pendingCollectedPaise: number;
+  settledVerifiedPaise: number;
+  settledPendingVerificationPaise: number;
+  remainingBalancePaise: number;
+  disputedCount: number;
+}
+
+export function computeRepresentativeSettlementSummary(params: {
+  representatives: PaymentRepresentativeRecord[];
+  batches: BatchRecord[];
+  payments: AdminPaymentView[];
+  settlements: RepresentativeSettlementRecord[];
+}): RepresentativeSettlementSummaryRow[] {
+  const { representatives, batches, payments, settlements } = params;
+  const batchById = new Map(batches.map((b) => [b.id, b]));
+  return representatives
+    .map((rep) => {
+      const repPayments = payments.filter((p) => p.representative_id === rep.id);
+      const verifiedCollectedPaise = repPayments
+        .filter((p) => isVerifiedSettledPayment(p))
+        .reduce(
+          (sum, p) => sum + Math.max(0, getEffectivePaymentSnapshot(p).amountPaise - (p.refunded_paise ?? 0)),
+          0
+        );
+      const pendingCollectedPaise = repPayments
+        .filter((p) => p.payment_status === 'pending_verification')
+        .reduce((sum, p) => sum + p.amount_paise, 0);
+
+      const repSettlements = settlements.filter((s) => s.representative_id === rep.id);
+      const settledVerifiedPaise = repSettlements
+        .filter((s) => s.reconciliation_status === 'verified')
+        .reduce((sum, s) => sum + s.amount_paise, 0);
+      const settledPendingVerificationPaise = repSettlements
+        .filter((s) => s.reconciliation_status === 'recorded')
+        .reduce((sum, s) => sum + s.amount_paise, 0);
+      const disputedCount = repSettlements.filter(
+        (s) => s.reconciliation_status === 'disputed'
+      ).length;
+
+      return {
+        representativeId: rep.id,
+        fullName: rep.full_name,
+        regNo: rep.reg_no,
+        upiId: rep.upi_id,
+        batchId: rep.batch_id,
+        batchName: batchById.get(rep.batch_id)?.name ?? 'Batch',
+        verifiedCollectedPaise,
+        pendingCollectedPaise,
+        settledVerifiedPaise,
+        settledPendingVerificationPaise,
+        remainingBalancePaise: Math.max(0, verifiedCollectedPaise - settledVerifiedPaise),
+        disputedCount,
+      };
+    })
+    .sort((a, b) => a.batchName.localeCompare(b.batchName) || a.fullName.localeCompare(b.fullName));
+}
+
+export function buildTabularCsv(params: {
+  title: string;
+  headers: string[];
+  rows: Array<Array<unknown>>;
+  generatedAt?: Date;
+}): string {
+  const { title, headers, rows, generatedAt = new Date() } = params;
+  const lines: string[] = [
+    sanitizeCsvCell(`BASE University — Student-Run Mess Committee: ${title}`),
+    [
+      sanitizeCsvCell('Generated Date'),
+      sanitizeCsvCell(formatShortDate(generatedAt.toISOString())),
+      sanitizeCsvCell('Total Records'),
+      sanitizeCsvCell(rows.length),
+    ].join(','),
+    '',
+    headers.map(sanitizeCsvCell).join(','),
+  ];
+  for (const row of rows) {
+    lines.push(row.map(sanitizeCsvCell).join(','));
+  }
+  return lines.join('\r\n');
+}
+
+export function mapReceiptsToRegisterRows(
+  receipts: PaymentReceiptRecord[],
+  batches: BatchRecord[],
+  students: ProfileRecord[]
+): Array<Array<unknown>> {
+  const batchById = new Map(batches.map((b) => [b.id, b]));
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  return receipts.map((r) => {
+    const st = studentById.get(r.student_id);
+    const batchName =
+      r.batch_name_snapshot ?? (st?.batch_id ? batchById.get(st.batch_id)?.name : null) ?? '—';
+    return [
+      r.receipt_number,
+      r.student_name,
+      r.student_roll_no,
+      batchName,
+      r.billing_month,
+      (r.amount_paise / 100).toFixed(2),
+      formatPaymentMethodLabel(r.payment_method),
+      r.recipient_label_snapshot ?? '—',
+      r.transaction_reference,
+      r.verified_at ? formatShortDate(r.verified_at) : formatShortDate(r.issued_at),
+      r.is_corrected ? 'Corrected' : 'Original',
+    ];
+  });
 }
