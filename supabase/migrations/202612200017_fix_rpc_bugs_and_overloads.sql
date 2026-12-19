@@ -31,6 +31,7 @@ DECLARE
   v_admin_id UUID := auth.uid();
   v_listing public.addon_listings;
   v_res public.addon_reservations;
+  v_hold RECORD;
   v_affected INTEGER := 0;
 BEGIN
   IF v_admin_id IS NULL OR NOT public.is_active_admin() THEN
@@ -44,6 +45,15 @@ BEGIN
   SELECT * INTO v_listing FROM public.addon_listings WHERE id = p_listing_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Listing not found.' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Idempotency guard against duplicate or concurrent cancellation requests
+  IF v_listing.status = 'cancelled' THEN
+    RETURN jsonb_build_object(
+      'listing_id', p_listing_id,
+      'affected_reservations', 0,
+      'already_cancelled', TRUE
+    );
   END IF;
 
   UPDATE public.addon_listings
@@ -64,7 +74,7 @@ BEGIN
       AND r.status IN ('confirmed', 'pending_payment')
     FOR UPDATE OF r
   LOOP
-    IF v_res.payment_id IS NOT NULL THEN
+    IF v_res.payment_id IS NOT NULL AND v_res.status = 'confirmed' THEN
       INSERT INTO public.addon_refunds (
         payment_id, reservation_id, user_id, resolution_type, refund_amount_paise,
         alternative_description, reason, status, created_by
@@ -80,6 +90,28 @@ BEGIN
         'initiated',
         v_admin_id
       );
+    END IF;
+
+    -- Release any active pending checkout holds tied to this reservation
+    FOR v_hold IN
+      SELECT * FROM public.addon_stock_holds
+      WHERE reservation_id = v_res.id AND hold_status = 'active'
+      FOR UPDATE
+    LOOP
+      UPDATE public.addon_listings
+      SET held_qty = GREATEST(0, held_qty - v_hold.quantity)
+      WHERE id = v_hold.listing_id;
+
+      UPDATE public.addon_stock_holds
+      SET hold_status = 'released', released_at = now()
+      WHERE id = v_hold.id;
+    END LOOP;
+
+    IF v_res.payment_id IS NOT NULL AND v_res.status = 'pending_payment' THEN
+      UPDATE public.addon_payments
+      SET payment_status = 'failed',
+          public_cancel_token_hash = NULL
+      WHERE id = v_res.payment_id AND payment_status IN ('initiated', 'pending');
     END IF;
 
     UPDATE public.addon_reservations
@@ -403,3 +435,10 @@ ALTER TABLE public.portal_settings
   ADD CONSTRAINT chk_portal_settings_fixed_charge CHECK (monthly_fixed_charge_paise >= 0),
   ADD CONSTRAINT chk_portal_settings_base_wallet CHECK (base_food_wallet_paise >= 0),
   ADD CONSTRAINT chk_portal_settings_reduction_credit CHECK (reduction_credit_per_day_paise > 0);
+
+-- ----------------------------------------------------------------------------
+-- 5. Remove Legacy Hardcoded ₹100 (10000 paise) Equality Check on Reduction
+--    Batches so Dynamic Daily Meal Rates Never Fail Student Submissions
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.reduction_request_batches
+  DROP CONSTRAINT IF EXISTS reduction_request_batches_check;

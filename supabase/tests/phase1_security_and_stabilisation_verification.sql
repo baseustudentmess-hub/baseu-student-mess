@@ -17,8 +17,13 @@ DECLARE
   v_pay_id UUID;
   v_updated_prof public.profiles;
   v_listing_id UUID;
+  v_listing_2 UUID;
   v_hold JSONB;
   v_hold_pay public.addon_payments;
+  v_cancel_res JSONB;
+  v_overlap_cnt INTEGER;
+  v_red_batch JSONB;
+  v_red_id UUID;
 BEGIN
   SELECT COALESCE(NULLIF(trim(approved_email_domains[1]), ''), 'example.org')
   INTO v_initial_domain
@@ -148,6 +153,90 @@ BEGIN
   IF v_updated_prof.full_name <> 'Verified Student Name' THEN
     RAISE EXCEPTION 'CHECK 5 FAILED: admin profile correction did not persist';
   END IF;
+
+  -- 6. Regression: addon_admin_cancel_listing multi-item/hold release + idempotency
+  INSERT INTO public.addon_listings (
+    dish_name, dietary_category, meal_category, serving_date,
+    price_paise, total_stock, booking_opens_at, booking_closes_at,
+    collection_starts_at, collection_ends_at, status, created_by
+  )
+  VALUES (
+    'Regress Cancel Dish', 'veg', 'dinner', (now() AT TIME ZONE 'Asia/Kolkata')::date,
+    6000, 10, now() - INTERVAL '1 hour', now() + INTERVAL '2 hours',
+    now() + INTERVAL '2 hours', now() + INTERVAL '4 hours', 'published', v_admin
+  )
+  RETURNING id INTO v_listing_2;
+
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  PERFORM public.addon_create_checkout_hold(
+    v_student, 'razorpay', 'order_regress_cancel_2', 'standard', NULL, NULL,
+    jsonb_build_array(jsonb_build_object('listing_id', v_listing_2, 'quantity', 2))
+  );
+
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  v_cancel_res := public.addon_admin_cancel_listing(v_listing_2, 'Kitchen outage', 'automatic_refund', NULL);
+  IF COALESCE((v_cancel_res->>'affected_reservations')::integer, 0) <> 1 THEN
+    RAISE EXCEPTION 'CHECK 6 FAILED: expected 1 affected reservation on cancel, got %', v_cancel_res;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.addon_listings WHERE id = v_listing_2 AND held_qty <> 0) THEN
+    RAISE EXCEPTION 'CHECK 6 FAILED: held_qty was not released to 0 on listing cancel';
+  END IF;
+  v_cancel_res := public.addon_admin_cancel_listing(v_listing_2, 'Duplicate call', 'automatic_refund', NULL);
+  IF COALESCE((v_cancel_res->>'already_cancelled')::boolean, false) <> TRUE THEN
+    RAISE EXCEPTION 'CHECK 6 FAILED: duplicate cancel did not return already_cancelled=true';
+  END IF;
+
+  -- 7. Regression: Dynamic mess fee scheduling across year-end & month-end boundaries (0 overlap, 0 gap)
+  PERFORM public.admin_schedule_mess_fee_change(180000, 320000, 11000, DATE '2027-01-01', 'Year-end 2027 tariff');
+  PERFORM public.admin_schedule_mess_fee_change(190000, 330000, 12000, DATE '2027-03-01', 'Month-end post-Feb tariff');
+
+  IF (public.resolve_fee_configuration_for_month(DATE '2026-12-31')).total_monthly_fee_paise <> 470000 THEN
+    RAISE EXCEPTION 'CHECK 7 FAILED: year-end Dec 2026 rate altered unexpectedly';
+  END IF;
+  IF (public.resolve_fee_configuration_for_month(DATE '2027-01-01')).total_monthly_fee_paise <> 500000
+     OR (public.resolve_fee_configuration_for_month(DATE '2027-02-28')).total_monthly_fee_paise <> 500000 THEN
+    RAISE EXCEPTION 'CHECK 7 FAILED: Jan/month-end Feb 2027 resolution gap/mismatch';
+  END IF;
+  IF (public.resolve_fee_configuration_for_month(DATE '2027-03-01')).total_monthly_fee_paise <> 520000 THEN
+    RAISE EXCEPTION 'CHECK 7 FAILED: Mar 2027 resolution mismatch';
+  END IF;
+
+  SELECT COUNT(*) INTO v_overlap_cnt
+  FROM public.mess_fee_configurations a
+  JOIN public.mess_fee_configurations b ON a.id < b.id
+  WHERE a.is_active_version = TRUE AND b.is_active_version = TRUE
+    AND daterange(a.effective_from, COALESCE(a.effective_to, DATE '9999-12-31'), '[]')
+     && daterange(b.effective_from, COALESCE(b.effective_to, DATE '9999-12-31'), '[]');
+  IF v_overlap_cnt <> 0 THEN
+    RAISE EXCEPTION 'CHECK 7 FAILED: found % overlapping active fee configurations', v_overlap_cnt;
+  END IF;
+
+  -- Current-month update must update active current month without violating portal_settings constraints
+  PERFORM public.admin_apply_mess_fee_configuration(175000, 305000, 10500, 'current_month', NULL, 'Mid-term check');
+  IF (public.resolve_fee_configuration_for_month(date_trunc('month', (now() AT TIME ZONE 'Asia/Kolkata')::date)::date)).total_monthly_fee_paise <> 480000 THEN
+    RAISE EXCEPTION 'CHECK 7 FAILED: current_month configuration not resolved cleanly';
+  END IF;
+
+  -- 8. Regression: review_reduction_request unambiguous overload + duplicate-credit prevention
+  PERFORM set_config('request.jwt.claim.sub', v_student::text, true);
+  v_red_batch := public.submit_date_range_reduction_request(
+    (now() AT TIME ZONE 'Asia/Kolkata')::date + 2,
+    (now() AT TIME ZONE 'Asia/Kolkata')::date + 2,
+    'Regression check',
+    COALESCE((SELECT active_rules_version FROM public.portal_settings WHERE id = 1), '2026.1'),
+    TRUE
+  );
+  v_red_id := (v_red_batch->'dates'->0->>'id')::uuid;
+
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM public.review_reduction_request(v_red_id, 'approved', NULL);
+  BEGIN
+    PERFORM public.review_reduction_request(v_red_id, 'approved', NULL);
+    RAISE EXCEPTION 'CHECK 8 FAILED: duplicate review_reduction_request succeeded!';
+  EXCEPTION WHEN SQLSTATE '23505' THEN
+    NULL;
+  END;
 
   RAISE NOTICE 'ALL PHASE 1 SECURITY HARDENING CHECKS PASSED.';
 END $$;
