@@ -1,0 +1,1172 @@
+export * from './addon';
+
+export type UserRole = 'student' | 'teacher' | 'staff' | 'admin';
+
+export type AccountStatus =
+  | 'pending'
+  | 'active'
+  | 'suspended'
+  | 'deactivated'
+  | 'invited';
+
+export type StudentNavTab =
+  | 'overview'
+  | 'menu'
+  | 'addons'
+  | 'reduction'
+  | 'applications'
+  | 'payments'
+  | 'history';
+
+export type AdminNavTab =
+  | 'operations'
+  | 'addons'
+  | 'registrations'
+  | 'menus'
+  | 'finance'
+  | 'queue'
+  | 'attendance'
+  | 'residents'
+  | 'cycles'
+  | 'settings';
+
+export type ReductionStatus = 'approved' | 'pending' | 'rejected' | 'cancelled';
+
+export type ReductionBatchStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'cancellation_requested'
+  | 'cancelled';
+
+export type TransactionType =
+  | 'fixed_charge'
+  | 'base_wallet'
+  | 'reduction_credit'
+  | 'representative_benefit'
+  | 'opt_out_wallet_reversal'
+  | 'fixed_charge_credit_adjustment'
+  | 'excess_credit_carry_forward'
+  | 'attendance_reversal'
+  | 'fee_revision_fixed'
+  | 'fee_revision_wallet'
+  | 'fee_payment_fixed'
+  | 'fee_payment_wallet'
+  | 'payment_refund'
+  | 'adjustment';
+
+export type PaymentComponent = 'fixed_only' | 'wallet_only' | 'both';
+
+export type PaymentChannelMethod =
+  | 'gateway'
+  | 'bank_qr'
+  | 'rep_qr'
+  | 'cc_qr'
+  | 'manual';
+
+export interface ComponentMethodAvailability {
+  gateway: boolean;
+  bank_qr: boolean;
+  rep_qr: boolean;
+}
+
+export type ComponentMethodRules = Record<PaymentComponent, ComponentMethodAvailability>;
+
+export interface BatchRecord {
+  id: string;
+  code: string;
+  name: string;
+  roll_prefix: string | null;
+  academic_year: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentRepresentativeRecord {
+  id: string;
+  batch_id: string;
+  slot_number: 1 | 2;
+  full_name: string;
+  reg_no: string;
+  upi_id: string;
+  qr_storage_path: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CentralCollectionAccountRecord {
+  id: string;
+  slot_number: 1 | 2;
+  display_name: string;
+  upi_id: string | null;
+  qr_storage_path: string | null;
+  description: string;
+  is_active: boolean;
+  display_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentStorageUsageSummary {
+  proof_bytes: number;
+  proof_count: number;
+  qr_bytes: number;
+  qr_count: number;
+  total_bytes: number;
+  soft_limit_bytes: number;
+  usage_pct: number;
+  approaching_limit: boolean;
+}
+
+export type ComponentPaymentStatus =
+  | 'unpaid'
+  | 'pending_verification'
+  | 'paid'
+  | 'failed';
+
+export type PaymentGatewayMode = 'unconfigured' | 'sandbox' | 'live';
+
+export type PaymentMethod =
+  | 'razorpay_online'
+  | 'cashfree_online'
+  | 'payu_online'
+  | 'dynamic_upi_qr'
+  | 'upi_qr'
+  | 'bank_qr'
+  | 'rep_qr'
+  | 'cc_qr'
+  | 'upi'
+  | 'bank_transfer'
+  | 'cash'
+  | 'campus_desk'
+  | 'other'
+  | 'pending_setup';
+
+export type PaymentStatus =
+  | 'initiated'
+  | 'pending'
+  | 'pending_verification'
+  | 'verified'
+  | 'failed'
+  | 'cancelled'
+  | 'rejected'
+  | 'refunded'
+  | 'partially_refunded';
+
+export type MonthlyAccountPaymentStatus =
+  | 'pending'
+  | 'partially_paid'
+  | 'pending_verification'
+  | 'paid'
+  | 'failed';
+
+export interface PortalSettingsRecord {
+  id: number;
+  approved_email_domains: string[];
+  credit_destination_mode: 'next_month_from_requested_date';
+  active_rules_version: string;
+  rules_summary: string;
+  payment_gateway_mode: PaymentGatewayMode;
+  payment_gateway_provider: string;
+  official_upi_id: string | null;
+  official_upi_payee_name: string;
+  official_upi_qr_url: string | null;
+  payment_instructions: string;
+  default_due_day_of_month: number | null;
+  activation_expiry_hours?: number;
+  invitation_expiry_days?: number;
+  monthly_fixed_charge_paise?: number;
+  base_food_wallet_paise?: number;
+  reduction_credit_per_day_paise?: number;
+  committee_name?: string;
+  upi_qr_mode?: 'provider_dynamic' | 'unconfigured';
+  email_notifications_enabled?: boolean;
+  whatsapp_mode?: 'disabled' | 'simulation' | 'cloud_api';
+  whatsapp_reminder_schedule?: string;
+  whatsapp_reminder_frequency?: 'once' | 'every_3_days' | 'weekly';
+  whatsapp_reminder_time?: string;
+  whatsapp_excluded_student_ids?: string[];
+  addon_visibility_days?: number;
+  addon_cart_expiry_minutes?: number;
+  addon_limited_stock_threshold?: number;
+  addon_booking_reminder_minutes?: number;
+  addon_collection_reminder_minutes?: number;
+  addon_notifications_in_app?: boolean;
+  addon_notifications_email?: boolean;
+  addon_public_ordering_enabled?: boolean;
+  gateway_enabled?: boolean;
+  bank_qr_enabled?: boolean;
+  rep_qr_enabled?: boolean;
+  gateway_supported_methods?: string[];
+  bank_account_name?: string | null;
+  bank_account_number_masked?: string | null;
+  bank_ifsc_code?: string | null;
+  bank_name_branch?: string | null;
+  bank_qr_storage_path?: string | null;
+  bank_reconciliation_provider?: 'manual_only';
+  component_method_rules?: ComponentMethodRules;
+  updated_at: string;
+}
+
+export interface ProfileRecord {
+  id: string;
+  full_name: string;
+  student_roll_no: string | null;
+  university_email: string;
+  hostel_block: string | null;
+  program: string | null;
+  academic_year: string | null;
+  batch_id?: string | null;
+  mobile_number: string | null;
+  role: UserRole;
+  account_status: AccountStatus;
+  must_change_password?: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BillingCycleRecord {
+  billing_month: string; // YYYY-MM-01
+  due_date: string | null;
+  generated_by: string | null;
+  generated_at: string;
+  updated_at: string;
+}
+
+export interface MonthlyAccountRecord {
+  id: string;
+  student_id: string;
+  billing_month: string; // YYYY-MM-01
+  fee_configuration_id?: string | null;
+  fixed_charge_paise: number;
+  base_food_wallet_paise: number;
+  reduction_credit_paise: number;
+  representative_benefit_paise?: number;
+  is_full_month_opt_out?: boolean;
+  reduction_credit_adjusted_paise?: number;
+  carried_in_excess_credit_paise?: number;
+  carried_out_excess_credit_paise?: number;
+  fixed_payable_paise?: number;
+  wallet_payable_paise?: number;
+  fixed_paid_paise?: number;
+  wallet_paid_paise?: number;
+  signed_fixed_balance_paise?: number;
+  fixed_payment_status?: ComponentPaymentStatus;
+  wallet_payment_status?: ComponentPaymentStatus;
+  fixed_paid_at?: string | null;
+  wallet_paid_at?: string | null;
+  attendance_deduction_days?: number;
+  total_food_wallet_paise: number;
+  total_monthly_fee_paise: number;
+  amount_payable_paise: number;
+  payment_status: MonthlyAccountPaymentStatus;
+  due_date: string | null;
+  paid_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReductionRequestRecord {
+  id: string;
+  batch_id?: string | null;
+  student_id: string;
+  requested_date: string; // YYYY-MM-DD
+  submitted_at: string;
+  reason: string | null;
+  status: ReductionStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  admin_note?: string | null;
+  applied_to_fixed_charge_month?: string | null;
+  daily_rate_snapshot_paise?: number;
+  meal_consumed_disqualified?: boolean;
+  disqualified_at?: string | null;
+  disqualification_note?: string | null;
+  rules_version: string;
+  rules_accepted_at: string;
+  created_at: string;
+}
+
+export interface ReductionRequestBatchRecord {
+  id: string;
+  request_code: string;
+  student_id: string;
+  from_date: string; // YYYY-MM-DD
+  to_date: string; // YYYY-MM-DD
+  total_days: number;
+  potential_credit_paise: number;
+  daily_rate_snapshot_paise?: number;
+  is_full_month_opt_out?: boolean;
+  target_opt_out_month?: string | null;
+  reason: string | null;
+  status: ReductionBatchStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  admin_note: string | null;
+  cancellation_reason: string | null;
+  cancellation_requested_at: string | null;
+  cancellation_reviewed_by: string | null;
+  cancellation_reviewed_at: string | null;
+  rules_version: string;
+  rules_accepted_at: string;
+  submitted_at: string;
+  created_at: string;
+  updated_at: string;
+  dates?: ReductionRequestRecord[];
+}
+
+export interface AdminReductionBatchView extends ReductionRequestBatchRecord {
+  student: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+    university_email: string;
+    hostel_block: string | null;
+    program?: string | null;
+    academic_year?: string | null;
+  } | null;
+}
+
+export interface ReductionBlockedDateRecord {
+  blocked_date: string; // YYYY-MM-DD
+  reason: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface StudentNotificationRecord {
+  id: string;
+  student_id: string;
+  batch_id: string | null;
+  reduction_request_id: string | null;
+  notification_type:
+    | 'reduction_submitted'
+    | 'reduction_approved'
+    | 'reduction_rejected'
+    | 'cancellation_requested'
+    | 'cancellation_approved'
+    | 'cancellation_denied'
+    | 'attendance_adjustment'
+    | 'payment_verified'
+    | 'payment_rejected'
+    | 'payment_corrected'
+    | 'refund_initiated'
+    | 'refund_completed'
+    | 'fee_configuration_changed'
+    | 'addon_booking_confirmed'
+    | 'addon_payment_verified'
+    | 'addon_booking_deadline'
+    | 'addon_collection_approaching'
+    | 'addon_collected'
+    | 'addon_transfer_requested'
+    | 'addon_transfer_accepted'
+    | 'addon_transfer_rejected'
+    | 'addon_transfer_withdrawn'
+    | 'addon_transfer_expired'
+    | 'addon_date_change_proposed'
+    | 'addon_cancelled'
+    | 'addon_refund_updated';
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface AdminReductionRequestView extends ReductionRequestRecord {
+  student: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+    university_email: string;
+    hostel_block: string | null;
+  } | null;
+}
+
+export interface WalletTransactionRecord {
+  id: string;
+  student_id: string;
+  monthly_account_id: string;
+  transaction_type: TransactionType;
+  amount_paise: number;
+  description: string;
+  reference_id: string | null;
+  created_at: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  student_id: string;
+  monthly_account_id: string;
+  amount_paise: number;
+  payment_component?: PaymentComponent;
+  fixed_component_paise?: number;
+  wallet_component_paise?: number;
+  payment_method: PaymentMethod;
+  payment_channel_method?: PaymentChannelMethod | null;
+  payment_source_label?: string | null;
+  representative_id?: string | null;
+  central_account_id?: string | null;
+  recipient_label_snapshot?: string | null;
+  recipient_upi_snapshot?: string | null;
+  batch_id_snapshot?: string | null;
+  batch_name_snapshot?: string | null;
+  submitted_amount_paise?: number | null;
+  user_submitted_paid_at?: string | null;
+  admin_remarks?: string | null;
+  duplicate_utr_flag?: boolean;
+  payment_reference: string | null;
+  payment_status: PaymentStatus;
+  gateway_provider: string | null;
+  gateway_order_id: string | null;
+  gateway_payment_id: string | null;
+  upi_utr: string | null;
+  proof_storage_path: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+  rejection_reason: string | null;
+  receipt_number: string | null;
+  paid_at: string | null;
+  attempt_reference?: string | null;
+  dynamic_qr_id?: string | null;
+  dynamic_qr_payload?: string | null;
+  dynamic_qr_url?: string | null;
+  dynamic_qr_expires_at?: string | null;
+  is_manual_entry?: boolean;
+  manual_remarks?: string | null;
+  entered_by?: string | null;
+  refunded_paise?: number;
+  is_corrected?: boolean;
+  effective_amount_paise?: number | null;
+  effective_component?: PaymentComponent | null;
+  effective_fixed_component_paise?: number | null;
+  effective_wallet_component_paise?: number | null;
+  effective_method?: string | null;
+  effective_reference?: string | null;
+  effective_paid_at?: string | null;
+  last_corrected_at?: string | null;
+  last_corrected_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface PaymentReceiptRecord {
+  id: string;
+  payment_id: string;
+  student_id: string;
+  monthly_account_id: string;
+  receipt_number: string;
+  university_name: string;
+  committee_name?: string;
+  verification_status?: string;
+  student_name: string;
+  student_roll_no: string;
+  billing_month: string;
+  amount_paise: number;
+  payment_component?: PaymentComponent;
+  fixed_component_paise?: number;
+  wallet_component_paise?: number;
+  payment_method: string;
+  transaction_reference: string;
+  paid_at: string;
+  issued_at: string;
+  is_corrected?: boolean;
+}
+
+export interface AdminPaymentView extends PaymentRecord {
+  student: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+    university_email: string;
+    hostel_block: string | null;
+  } | null;
+  monthly_account: {
+    id: string;
+    billing_month: string;
+    payment_status: MonthlyAccountPaymentStatus;
+  } | null;
+}
+
+export interface MonthlyReconciliationSummary {
+  billingMonth: string;
+  accountCount: number;
+  expectedCollectionPaise: number;
+  actualVerifiedCollectionPaise: number;
+  outstandingCollectionPaise: number;
+  fixedChargeAllocationPaise: number;
+  baseFoodWalletAllocationPaise: number;
+  reductionCreditsAllocatedPaise: number;
+  pendingVerificationCount: number;
+  failedOrCancelledCount: number;
+}
+
+export interface AdminAuditLogRecord {
+  id: string;
+  acting_admin_id: string;
+  action: string;
+  target_table: string;
+  target_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  actor?: {
+    full_name: string;
+    university_email: string;
+  } | null;
+}
+
+export interface AuthSession {
+  userId: string;
+  role: UserRole;
+  email: string;
+  name: string;
+  identifier: string;
+  hostelBlock: string | null;
+  program: string | null;
+  accountStatus: AccountStatus;
+  mustChangePassword: boolean;
+}
+
+export interface StudentFinancialInput {
+  monthlyFixedChargesPaise: number;
+  baseFoodWalletPaise: number;
+  carriedForwardCreditsPaise: number;
+  representativeBenefitsPaise?: number;
+  approvedReductionDays: number;
+  pendingReductionDays: number;
+  dailyCreditPerDayPaise?: number;
+  spentFromWalletPaise: number;
+}
+
+export interface StudentFinancialSummary {
+  fixedChargesPaise: number;
+  baseFoodWalletPaise: number;
+  totalMonthlyFeePaise: number;
+  carriedForwardCreditsPaise: number;
+  representativeBenefitsPaise: number;
+  totalAvailableWalletPaise: number;
+  remainingWalletBalancePaise: number;
+  spentFromWalletPaise: number;
+  approvedReductionDays: number;
+  pendingReductionDays: number;
+  potentialNextCycleCreditPaise: number;
+}
+
+export type RegistrationMethod = 'self_registration' | 'admin_invitation';
+
+export type RegistrationRequestStatus =
+  | 'pending_email_verification'
+  | 'pending_admin_approval'
+  | 'correction_requested'
+  | 'approved_pending_activation'
+  | 'active'
+  | 'rejected';
+
+export type InvitationStatus =
+  | 'pending'
+  | 'accepted'
+  | 'expired'
+  | 'cancelled';
+
+export interface StudentInvitationRecord {
+  id: string;
+  student_name: string;
+  registration_number: string;
+  university_email: string;
+  programme: string | null;
+  academic_year: string | null;
+  status: InvitationStatus;
+  invited_by: string | null;
+  expires_at: string;
+  accepted_at: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentRegistrationRequestRecord {
+  id: string;
+  full_name: string;
+  registration_number: string;
+  university_email: string;
+  programme: string;
+  academic_year: string;
+  mobile_number: string | null;
+  registration_method: RegistrationMethod;
+  invitation_id: string | null;
+  status: RegistrationRequestStatus;
+  email_verified_at: string | null;
+  verification_expires_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  verification_confirmed: boolean;
+  rejection_reason: string | null;
+  correction_message: string | null;
+  correction_expires_at: string | null;
+  activation_expires_at: string | null;
+  activated_at: string | null;
+  activated_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RegistrationStatusHistoryRecord {
+  id: string;
+  request_id: string;
+  from_status: string | null;
+  to_status: string;
+  actor_id: string | null;
+  actor_role: 'student' | 'admin' | 'system';
+  note: string | null;
+  created_at: string;
+}
+
+export interface EmailDeliveryResult {
+  delivered: boolean;
+  configured: boolean;
+  provider: string;
+  reason?: string;
+}
+
+export interface EmailDispatchLogRecord {
+  id: string;
+  recipient_email: string;
+  template_key: string;
+  subject: string;
+  delivery_status: 'sent' | 'not_configured' | 'failed';
+  provider: string;
+  provider_message_id: string | null;
+  error_message: string | null;
+  related_entity_type: string | null;
+  related_entity_id: string | null;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Module 1: Digital Mess Menu
+// ---------------------------------------------------------------------------
+
+export type MenuWeekStatus = 'draft' | 'published';
+
+export type MealCategory =
+  | 'breakfast'
+  | 'lunch'
+  | 'evening_snacks'
+  | 'dinner';
+
+export interface MenuItemRecord {
+  id: string;
+  menu_meal_id: string;
+  item_name: string;
+  display_order: number;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MenuMealRecord {
+  id: string;
+  menu_day_id: string;
+  meal_category: MealCategory;
+  notes: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  items: MenuItemRecord[];
+}
+
+export interface MenuDayRecord {
+  id: string;
+  menu_week_id: string;
+  day_date: string; // YYYY-MM-DD
+  day_of_week: number; // 1 = Monday ... 7 = Sunday
+  day_name: string;
+  meals: MenuMealRecord[];
+}
+
+export interface MenuWeekRecord {
+  id: string;
+  week_start_date: string; // YYYY-MM-DD (Monday)
+  week_end_date: string; // YYYY-MM-DD (Sunday)
+  title: string | null;
+  status: MenuWeekStatus;
+  published_at: string | null;
+  published_by: string | null;
+  is_modified_after_publish: boolean;
+  created_by: string;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  days: MenuDayRecord[];
+}
+
+export interface MenuAuditLogRecord {
+  id: string;
+  menu_week_id: string | null;
+  acting_admin_id: string;
+  action: string;
+  summary: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  actor?: {
+    full_name: string;
+    university_email: string;
+  } | null;
+}
+
+// ---------------------------------------------------------------------------
+// Module 2: Personal Mess History (Server-Computed RPC Response)
+// ---------------------------------------------------------------------------
+
+export type DerivedPaymentStatusLabel =
+  | 'Paid'
+  | 'Partially Paid'
+  | 'Pending'
+  | 'Failed';
+
+export type HistoryTransactionCategory =
+  | 'wallet_allocation'
+  | 'reduction_credit'
+  | 'representative_benefit'
+  | 'payment_received'
+  | 'payment_refund'
+  | 'fixed_charge'
+  | 'adjustment';
+
+export interface MessHistoryMonthSummary {
+  monthly_account_id: string;
+  billing_month: string; // YYYY-MM-01
+  fixed_charge_paise: number;
+  base_food_wallet_paise: number;
+  credits_applied_paise: number;
+  representative_benefit_paise?: number;
+  is_full_month_opt_out?: boolean;
+  reduction_credit_adjusted_paise?: number;
+  carried_in_excess_credit_paise?: number;
+  carried_out_excess_credit_paise?: number;
+  fixed_payable_paise?: number;
+  wallet_payable_paise?: number;
+  fixed_paid_paise?: number;
+  wallet_paid_paise?: number;
+  signed_fixed_balance_paise?: number;
+  fixed_payment_status?: ComponentPaymentStatus;
+  wallet_payment_status?: ComponentPaymentStatus;
+  attendance_deduction_days?: number;
+  daily_meal_price_paise?: number;
+  total_monthly_fee_paise: number;
+  amount_payable_paise: number;
+  due_date: string | null;
+  paid_at: string | null;
+  approved_reduction_days_in_month: number;
+  reduction_credits_earned_paise: number;
+  earned_credits_destination_month: string | null;
+  applied_credit_source_days: number;
+  applied_credit_source_month: string | null;
+  amount_spent_paise: number;
+  remaining_wallet_paise: number;
+  amount_paid_paise: number;
+  outstanding_paise: number;
+  computed_payment_status: DerivedPaymentStatusLabel;
+  account_payment_status: MonthlyAccountPaymentStatus;
+}
+
+export interface MessHistoryTransactionItem {
+  id: string;
+  transaction_date: string;
+  billing_month: string;
+  description: string;
+  category: HistoryTransactionCategory;
+  direction: 'credit' | 'debit';
+  amount_paise: number;
+  reference_number: string | null;
+  status: string;
+  source_table: 'wallet_transactions' | 'payments';
+}
+
+export interface MessHistoryPaymentItem {
+  id: string;
+  monthly_account_id: string;
+  billing_month: string;
+  payment_date: string;
+  amount_paise: number;
+  payment_component?: PaymentComponent;
+  payment_method: PaymentMethod;
+  transaction_reference: string | null;
+  payment_status: PaymentStatus;
+  receipt_number: string | null;
+  receipt_id: string | null;
+}
+
+export interface MessHistoryCreditRow {
+  reduction_month: string;
+  approved_days: number;
+  credit_earned_paise: number;
+  applied_month: string;
+  applied_in_wallet_paise: number;
+}
+
+export interface PersonalMessHistoryPayload {
+  selected_month: string;
+  fee_structure: {
+    fixed_charge_paise: number;
+    base_food_wallet_paise: number;
+    daily_meal_price_paise?: number;
+    reduction_credit_per_day_paise: number;
+    total_monthly_fee_paise: number;
+  };
+  upcoming_fee_changes?: MessFeeConfigurationRecord[];
+  representative_benefits?: RepresentativeBenefitTransactionRecord[];
+  attendance_adjustments?: ReductionAttendanceAdjustmentRecord[];
+  months: MessHistoryMonthSummary[];
+  transactions: MessHistoryTransactionItem[];
+  payments: MessHistoryPaymentItem[];
+  reduction_credits: MessHistoryCreditRow[];
+}
+
+// ---------------------------------------------------------------------------
+// Mess Representative Benefits & Dynamic Fee Configuration Types
+// ---------------------------------------------------------------------------
+
+export type RepresentativeStatus = 'active' | 'revoked';
+export type RepresentativeBenefitFrequency = 'one_time' | 'monthly';
+
+export interface MessFeeConfigurationRecord {
+  id: string;
+  fixed_charge_paise: number;
+  monthly_meal_allocation_paise: number;
+  daily_meal_price_paise: number;
+  total_monthly_fee_paise: number;
+  effective_from: string; // YYYY-MM-01
+  effective_to: string | null;
+  application_scope?: 'current_month' | 'future_month';
+  is_active_version?: boolean;
+  previous_fixed_charge_paise: number | null;
+  previous_monthly_meal_allocation_paise: number | null;
+  previous_daily_meal_price_paise: number | null;
+  previous_total_monthly_fee_paise: number | null;
+  fixed_diff_paise?: number;
+  meal_diff_paise?: number;
+  daily_diff_paise?: number;
+  total_diff_paise?: number;
+  change_reason: string | null;
+  created_by: string | null;
+  created_at: string;
+  creator?: {
+    full_name: string;
+    university_email: string;
+  } | null;
+}
+
+export interface MessRepresentativeRecord {
+  id: string;
+  student_id: string;
+  status: RepresentativeStatus;
+  benefit_frequency: RepresentativeBenefitFrequency;
+  assigned_by: string;
+  assigned_at: string;
+  revoked_by: string | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RepresentativeBenefitTransactionRecord {
+  id: string;
+  representative_id: string;
+  student_id: string;
+  monthly_account_id: string;
+  billing_month: string; // YYYY-MM-01
+  benefit_period: string;
+  benefit_days: number;
+  daily_meal_price_snapshot_paise: number;
+  amount_paise: number;
+  description: string;
+  created_by: string;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Module 1 v2: Official 4-Week Schedule Menu (`mess_menus` + `mess_menu_entries`)
+// ---------------------------------------------------------------------------
+
+export type MessMenuStatus = 'draft' | 'published' | 'archived';
+
+export type MenuScheduleVariant = 'common' | 'week_1_3' | 'week_2_4';
+
+export interface MessMenuEntryRecord {
+  id: string;
+  menu_id: string;
+  day_of_week: number; // 1 = Monday ... 7 = Sunday
+  day_name: string;
+  meal_category: MealCategory;
+  schedule_variant: MenuScheduleVariant;
+  items: string[];
+  notes: string | null;
+  is_changed_after_publish: boolean;
+  change_note: string | null;
+  last_changed_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessMenuRecord {
+  id: string;
+  title: string;
+  effective_from: string; // YYYY-MM-DD
+  effective_to: string | null;
+  status: MessMenuStatus;
+  version_number: number;
+  footer_note: string | null;
+  published_at: string | null;
+  published_by: string | null;
+  created_by: string;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  entries: MessMenuEntryRecord[];
+}
+
+export interface MessMenuAuditLogRecord {
+  id: string;
+  menu_id: string | null;
+  acting_admin_id: string;
+  action: string;
+  summary: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  actor?: {
+    full_name: string;
+    university_email: string;
+  } | null;
+}
+
+// ---------------------------------------------------------------------------
+// eSSL K21 Pro Hardware Attendance Integration & Adjustment Types
+// ---------------------------------------------------------------------------
+
+export type AttendanceIntegrationMode =
+  | 'adms_push'
+  | 'lan_pull_bridge'
+  | 'usb_csv_import';
+
+export type AttendanceSyncStatus =
+  | 'never'
+  | 'success'
+  | 'offline'
+  | 'failed'
+  | 'partial';
+
+export interface AttendanceDeviceRecord {
+  id: string;
+  device_name: string;
+  device_model: string;
+  serial_number: string;
+  location: string;
+  integration_mode: AttendanceIntegrationMode;
+  is_active: boolean;
+  last_sync_at: string | null;
+  last_sync_status: AttendanceSyncStatus;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentDeviceMappingRecord {
+  id: string;
+  student_id: string;
+  device_user_id: string;
+  device_sn: string | null;
+  created_at: string;
+}
+
+export interface AttendanceSyncRunRecord {
+  id: string;
+  device_id: string | null;
+  device_sn: string | null;
+  sync_source: 'adms_push' | 'csv_import' | 'lan_pull_bridge';
+  status: 'success' | 'partial' | 'offline' | 'failed';
+  total_records: number;
+  new_records: number;
+  duplicate_records: number;
+  reduction_conflicts_found: number;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface MessAttendanceLogRecord {
+  id: string;
+  device_id: string | null;
+  device_sn: string;
+  device_user_id: string;
+  student_id: string | null;
+  punch_timestamp: string;
+  attendance_date: string;
+  verification_mode: string | null;
+  punch_state: string | null;
+  created_at: string;
+  student?: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+  } | null;
+}
+
+export interface ReductionAttendanceAdjustmentRecord {
+  id: string;
+  reduction_request_id: string;
+  student_id: string;
+  attendance_log_id: string;
+  attendance_date: string;
+  adjustment_type: 'wallet_credit_reversal' | 'fixed_credit_disqualification';
+  amount_paise: number;
+  wallet_transaction_id: string | null;
+  note: string;
+  created_at: string;
+  student?: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+  } | null;
+}
+
+export interface FlexiblePaymentOptionView {
+  component: PaymentComponent;
+  label: string;
+  description: string;
+  amountPaise: number;
+  fixedPartPaise: number;
+  walletPartPaise: number;
+  eligible: boolean;
+  statusLabel: string;
+  disabledReason: string | null;
+}
+
+export interface PaymentAttemptRecord {
+  id: string;
+  payment_id: string | null;
+  student_id: string;
+  monthly_account_id: string;
+  payment_component: PaymentComponent;
+  attempt_reference: string;
+  method: string;
+  provider: string;
+  amount_paise: number;
+  provider_attempt_id: string | null;
+  qr_payload: string | null;
+  qr_image_url: string | null;
+  status: string;
+  expires_at: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface PaymentCorrectionRecord {
+  id: string;
+  payment_id: string;
+  student_id: string;
+  monthly_account_id: string;
+  original_amount_paise: number;
+  corrected_amount_paise: number;
+  original_component: string;
+  corrected_component: PaymentComponent;
+  original_fixed_component_paise: number;
+  corrected_fixed_component_paise: number;
+  original_wallet_component_paise: number;
+  corrected_wallet_component_paise: number;
+  original_method: string;
+  corrected_method: string;
+  original_reference: string | null;
+  corrected_reference: string | null;
+  original_paid_at: string | null;
+  corrected_paid_at: string | null;
+  reason: string;
+  corrected_by: string;
+  created_at: string;
+}
+
+export type RefundStatus =
+  | 'requested_by_admin'
+  | 'processing'
+  | 'successful'
+  | 'failed'
+  | 'cancelled';
+
+export interface PaymentRefundRecord {
+  id: string;
+  refund_number: string;
+  payment_id: string;
+  student_id: string;
+  monthly_account_id: string;
+  refund_amount_paise: number;
+  fixed_refund_paise: number;
+  wallet_refund_paise: number;
+  refund_reason: string;
+  refund_date: string;
+  refund_method: 'gateway_refund' | 'upi_transfer' | 'bank_transfer' | 'cash' | 'other';
+  refund_reference: string | null;
+  provider_refund_id: string | null;
+  refund_status: RefundStatus;
+  initiated_by: string;
+  updated_by: string | null;
+  processed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationLogRecord {
+  id: string;
+  student_id: string;
+  channel: 'whatsapp' | 'email';
+  event_type:
+    | 'payment_successful'
+    | 'payment_pending_verification'
+    | 'payment_rejected'
+    | 'payment_corrected'
+    | 'refund_initiated'
+    | 'refund_completed'
+    | 'fee_configuration_changed'
+    | 'outstanding_reminder';
+  delivery_mode: 'simulation' | 'resend' | 'cloud_api' | 'unconfigured';
+  delivery_status: 'simulated' | 'sent' | 'skipped_unconfigured' | 'failed';
+  recipient: string | null;
+  subject: string | null;
+  message_body: string;
+  reference_id: string | null;
+  dedup_key: string | null;
+  created_at: string;
+}
+
+export interface MonthlyStatementPayload {
+  committee_name: string;
+  billing_month: string;
+  student: {
+    id: string;
+    full_name: string;
+    student_roll_no: string;
+    university_email: string;
+    program: string | null;
+    academic_year: string | null;
+  };
+  account: MonthlyAccountRecord | null;
+  payments: PaymentRecord[];
+  refunds: PaymentRefundRecord[];
+  corrections: Array<{
+    id: string;
+    payment_id: string;
+    original_amount_paise: number;
+    corrected_amount_paise: number;
+    original_component: string;
+    corrected_component: string;
+    reason: string;
+    created_at: string;
+  }>;
+  wallet_transactions: WalletTransactionRecord[];
+  representative_benefits: RepresentativeBenefitTransactionRecord[];
+}

@@ -1,0 +1,24 @@
+# Dependencies & build caches
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+.vercel/
+.supabase/
+
+# Local environment secrets, keys & credential rosters (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+scripts/students-roster.json
+
+# Large unreferenced root media files (exceed GitHub 100 MB limit)
+*.mp4
+
+# Logs and OS artifacts
+*.log
+.DS_Store
+Thumbs.db
