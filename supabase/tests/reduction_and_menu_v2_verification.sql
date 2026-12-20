@@ -10,10 +10,13 @@ DECLARE
   v_batch_res JSONB;
   v_batch_id UUID;
   v_tomorrow DATE := (now() AT TIME ZONE 'Asia/Kolkata')::date + 1;
+  v_range_start DATE := (date_trunc('month', (now() AT TIME ZONE 'Asia/Kolkata')::date) + INTERVAL '1 month + 9 days')::date;
   v_menu public.mess_menus;
   v_entry public.mess_menu_entries;
   v_cnt INTEGER;
   v_credit_tx_cnt INTEGER;
+  v_credit_sum INTEGER;
+  v_prov_cnt INTEGER;
 BEGIN
   SELECT id INTO v_admin_id
   FROM public.profiles
@@ -48,10 +51,10 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
   END;
 
-  -- Valid 3-day range starting tomorrow + 10
+  -- Valid 3-day range cleanly inside next calendar month
   SELECT public.submit_date_range_reduction_request(
-    v_tomorrow + 10,
-    v_tomorrow + 12,
+    v_range_start,
+    v_range_start + 2,
     'Academic field study',
     '2026.1',
     TRUE
@@ -62,8 +65,8 @@ BEGIN
   -- Duplicate overlap must fail cleanly
   BEGIN
     PERFORM public.submit_date_range_reduction_request(
-      v_tomorrow + 11,
-      v_tomorrow + 13,
+      v_range_start + 1,
+      v_range_start + 3,
       'Overlapping dates',
       '2026.1',
       TRUE
@@ -79,19 +82,31 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '42501' THEN NULL;
   END;
 
-  -- 2. Admin approves complete batch -> 3 individual ₹100 wallet_transactions, cannot double-approve
+  -- 2. Admin approves complete batch -> provisional during absence month, settled into ₹300 wallet_transaction at month-end, cannot double-approve
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   PERFORM public.admin_review_reduction_batch(v_batch_id, 'approved', NULL, 'Verified travel letter');
 
-  SELECT COUNT(*) INTO v_credit_tx_cnt
-  FROM public.wallet_transactions wt
-  JOIN public.reduction_requests rr ON rr.id = wt.reference_id
+  SELECT COUNT(*) INTO v_prov_cnt
+  FROM public.reduction_requests rr
   WHERE rr.batch_id = v_batch_id
-    AND wt.transaction_type = 'reduction_credit'
-    AND wt.amount_paise = 10000;
+    AND rr.status = 'approved'
+    AND rr.settlement_status = 'provisional';
 
-  IF v_credit_tx_cnt <> 3 THEN
-    RAISE EXCEPTION 'FINANCIAL FAILURE: Expected 3 wallet transactions of ₹100, got %', v_credit_tx_cnt;
+  IF v_prov_cnt <> 3 THEN
+    RAISE EXCEPTION 'PROVISIONAL FAILURE: Expected 3 provisional approved dates, got %', v_prov_cnt;
+  END IF;
+
+  PERFORM public.admin_settle_month_reductions(date_trunc('month', v_range_start)::date, 'admin_manual', FALSE);
+
+  SELECT COUNT(*), COALESCE(SUM(wt.amount_paise), 0)
+  INTO v_credit_tx_cnt, v_credit_sum
+  FROM public.wallet_transactions wt
+  WHERE wt.student_id = v_student_a
+    AND wt.transaction_type = 'reduction_credit'
+    AND wt.amount_paise >= 30000;
+
+  IF v_credit_tx_cnt < 1 OR v_credit_sum < 30000 THEN
+    RAISE EXCEPTION 'FINANCIAL FAILURE: Expected settled reduction credit >= ₹300, got count=% sum=%', v_credit_tx_cnt, v_credit_sum;
   END IF;
 
   BEGIN

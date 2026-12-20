@@ -32,22 +32,37 @@ export type AdminNavTab =
 
 export type ReductionStatus = 'approved' | 'pending' | 'rejected' | 'cancelled';
 
+export type ReductionSettlementStatus =
+  | 'pending_approval'
+  | 'provisional'
+  | 'under_attendance_review'
+  | 'held_conflict'
+  | 'applied'
+  | 'disqualified'
+  | 'cancelled'
+  | 'rejected';
+
 export type ReductionBatchStatus =
   | 'pending'
   | 'approved'
   | 'rejected'
   | 'cancellation_requested'
-  | 'cancelled';
+  | 'cancelled'
+  | 'partially_cancelled';
 
 export type TransactionType =
   | 'fixed_charge'
   | 'base_wallet'
   | 'reduction_credit'
   | 'representative_benefit'
+  | 'benefit_cap_forfeiture'
   | 'opt_out_wallet_reversal'
   | 'fixed_charge_credit_adjustment'
   | 'excess_credit_carry_forward'
   | 'attendance_reversal'
+  | 'account_adjustment_fixed'
+  | 'account_adjustment_wallet'
+  | 'account_reversal'
   | 'fee_revision_fixed'
   | 'fee_revision_wallet'
   | 'fee_payment_fixed'
@@ -360,6 +375,13 @@ export interface BillingCycleRecord {
   generated_by: string | null;
   generated_at: string;
   updated_at: string;
+  is_closed?: boolean;
+  closed_at?: string | null;
+  closed_by?: string | null;
+  closing_note?: string | null;
+  closing_snapshot?: Record<string, unknown> | null;
+  reopened_at?: string | null;
+  reopened_by?: string | null;
 }
 
 export interface MonthlyAccountRecord {
@@ -370,7 +392,14 @@ export interface MonthlyAccountRecord {
   fixed_charge_paise: number;
   base_food_wallet_paise: number;
   reduction_credit_paise: number;
+  gross_reduction_credit_paise?: number;
   representative_benefit_paise?: number;
+  gross_representative_benefit_paise?: number;
+  applied_combined_benefit_paise?: number;
+  excess_benefit_forfeited_paise?: number;
+  net_food_wallet_charge_paise?: number;
+  admin_fixed_adjustment_paise?: number;
+  admin_wallet_adjustment_paise?: number;
   is_full_month_opt_out?: boolean;
   reduction_credit_adjusted_paise?: number;
   carried_in_excess_credit_paise?: number;
@@ -403,6 +432,12 @@ export interface ReductionRequestRecord {
   submitted_at: string;
   reason: string | null;
   status: ReductionStatus;
+  settlement_status?: ReductionSettlementStatus;
+  settlement_run_id?: string | null;
+  settled_at?: string | null;
+  cancelled_at?: string | null;
+  cancelled_by?: string | null;
+  cancellation_reason?: string | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
   rejection_reason: string | null;
@@ -424,6 +459,9 @@ export interface ReductionRequestBatchRecord {
   from_date: string; // YYYY-MM-DD
   to_date: string; // YYYY-MM-DD
   total_days: number;
+  cancelled_days_count?: number;
+  last_modified_at?: string | null;
+  credit_breakdown?: Record<string, { days: number; gross_paise: number; wallet_cap_paise?: number }>;
   potential_credit_paise: number;
   daily_rate_snapshot_paise?: number;
   is_full_month_opt_out?: boolean;
@@ -474,12 +512,25 @@ export interface StudentNotificationRecord {
     | 'reduction_submitted'
     | 'reduction_approved'
     | 'reduction_rejected'
+    | 'reduction_cancelled'
+    | 'reduction_conflict_detected'
+    | 'reduction_conflict_resolved'
+    | 'reduction_credit_finalized'
+    | 'reduction_credit_applied'
     | 'cancellation_requested'
     | 'cancellation_approved'
+    | 'cancellation_rejected'
     | 'cancellation_denied'
     | 'attendance_adjustment'
+    | 'monthly_bill_generated'
+    | 'monthly_statement_ready'
+    | 'representative_benefit_applied'
+    | 'settlement_failed'
+    | 'payment_submitted'
+    | 'payment_pending_verification'
     | 'payment_verified'
     | 'payment_rejected'
+    | 'payment_correction_required'
     | 'payment_corrected'
     | 'refund_initiated'
     | 'refund_completed'
@@ -684,6 +735,9 @@ export interface StudentFinancialSummary {
   totalMonthlyFeePaise: number;
   carriedForwardCreditsPaise: number;
   representativeBenefitsPaise: number;
+  appliedCombinedBenefitPaise?: number;
+  forfeitedExcessPaise?: number;
+  netFoodWalletChargePaise?: number;
   totalAvailableWalletPaise: number;
   remainingWalletBalancePaise: number;
   spentFromWalletPaise: number;
@@ -903,7 +957,14 @@ export interface MessHistoryMonthSummary {
   fixed_charge_paise: number;
   base_food_wallet_paise: number;
   credits_applied_paise: number;
+  gross_reduction_credit_paise?: number;
   representative_benefit_paise?: number;
+  gross_representative_benefit_paise?: number;
+  applied_combined_benefit_paise?: number;
+  excess_benefit_forfeited_paise?: number;
+  net_food_wallet_charge_paise?: number;
+  admin_fixed_adjustment_paise?: number;
+  admin_wallet_adjustment_paise?: number;
   is_full_month_opt_out?: boolean;
   reduction_credit_adjusted_paise?: number;
   carried_in_excess_credit_paise?: number;
@@ -923,6 +984,8 @@ export interface MessHistoryMonthSummary {
   paid_at: string | null;
   approved_reduction_days_in_month: number;
   reduction_credits_earned_paise: number;
+  provisional_reduction_credits_paise?: number;
+  held_conflict_credits_paise?: number;
   earned_credits_destination_month: string | null;
   applied_credit_source_days: number;
   applied_credit_source_month: string | null;
@@ -965,8 +1028,208 @@ export interface MessHistoryCreditRow {
   reduction_month: string;
   approved_days: number;
   credit_earned_paise: number;
+  provisional_paise?: number;
+  held_conflict_paise?: number;
   applied_month: string;
   applied_in_wallet_paise: number;
+  forfeited_excess_paise?: number;
+}
+
+export interface ReductionCreditLifecycleSummary {
+  requested_total_paise: number;
+  pending_approval_paise: number;
+  approved_provisional_paise: number;
+  under_attendance_review_paise: number;
+  finalized_applied_paise: number;
+  forfeited_excess_paise: number;
+  cancelled_or_disqualified_paise: number;
+  rejected_paise: number;
+}
+
+export interface ReductionModificationHistoryRecord {
+  id: string;
+  batch_id: string | null;
+  reduction_request_id: string | null;
+  student_id: string;
+  action_type: string;
+  affected_dates: string[];
+  previous_credit_paise: number;
+  new_credit_paise: number;
+  actor_id: string | null;
+  actor_role: string;
+  reason: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export type AttendanceConflictStatus =
+  | 'pending_review'
+  | 'needs_verification'
+  | 'confirmed_disqualified'
+  | 'dismissed';
+
+export interface ReductionAttendanceConflictRecord {
+  id: string;
+  student_id: string;
+  reduction_request_id: string;
+  attendance_log_id: string;
+  attendance_date: string;
+  affected_billing_month: string;
+  credit_destination_month: string;
+  provisional_credit_paise: number;
+  meal_punch_count: number;
+  latest_punch_at: string;
+  status: AttendanceConflictStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  resolution_adjustment_id: string | null;
+  created_at: string;
+  updated_at: string;
+  student?: {
+    id: string;
+    full_name: string;
+    student_roll_no: string | null;
+    batch_id?: string | null;
+  } | null;
+}
+
+export interface ReductionSettlementRunRecord {
+  id: string;
+  settlement_month: string;
+  credit_destination_month: string;
+  trigger_source: 'pg_cron' | 'admin_manual' | 'recovery_retry';
+  status: 'running' | 'completed' | 'completed_with_holds' | 'failed';
+  eligible_students_count: number;
+  finalized_dates_count: number;
+  held_conflict_dates_count: number;
+  gross_credits_paise: number;
+  capped_applied_credits_paise: number;
+  forfeited_excess_paise: number;
+  error_message: string | null;
+  triggered_by: string | null;
+  started_at: string;
+  completed_at: string | null;
+}
+
+export interface ScheduledJobRunRecord {
+  id: string;
+  job_name: 'month_end_settlement' | 'monthly_billing_generation' | 'monthly_pipeline';
+  target_month: string;
+  trigger_source: 'pg_cron' | 'admin_manual' | 'recovery_retry';
+  status: 'running' | 'succeeded' | 'succeeded_with_warnings' | 'failed';
+  attempt_number: number;
+  summary: Record<string, unknown>;
+  error_message: string | null;
+  triggered_by: string | null;
+  started_at: string;
+  completed_at: string | null;
+}
+
+export interface MonthlyAccountAdjustmentRecord {
+  id: string;
+  monthly_account_id: string;
+  student_id: string;
+  billing_month: string;
+  component: 'fixed_charge' | 'food_wallet';
+  adjustment_type: 'credit' | 'debit' | 'reversal' | 'post_close_correction' | 'conflict_resolution';
+  amount_paise: number;
+  original_component_charge_paise: number;
+  new_component_charge_paise: number;
+  reason: string;
+  evidence_note: string | null;
+  wallet_transaction_id: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface FeeImpactPreviewPayload {
+  effective_month: string;
+  apply_mode: 'current_month' | 'future_month';
+  existing: {
+    fixed_charge_paise: number;
+    monthly_meal_allocation_paise: number;
+    daily_meal_price_paise: number;
+    total_monthly_fee_paise: number;
+    rep_benefit_paise: number;
+  };
+  proposed: {
+    fixed_charge_paise: number;
+    monthly_meal_allocation_paise: number;
+    daily_meal_price_paise: number;
+    total_monthly_fee_paise: number;
+    rep_benefit_paise: number;
+  };
+  impacted_accounts: {
+    fully_paid_students: number;
+    partially_paid_students: number;
+    unpaid_students: number;
+    pending_verification_students: number;
+    active_representatives: number;
+    students_with_reductions: number;
+    potential_overpayment_cases: number;
+  };
+}
+
+export interface KitchenPlanningSummary {
+  target_date: string;
+  active_eligible_students: number;
+  approved_absences: number;
+  pending_absences: number;
+  expected_attendance: number;
+  is_estimate: boolean;
+  batch_breakdown: Array<{
+    batch_id: string;
+    batch_name: string;
+    active_students: number;
+    approved_absences: number;
+    pending_absences: number;
+    expected_attendance: number;
+  }>;
+  upcoming_trend: Array<{
+    plan_date: string;
+    active_students: number;
+    approved_absences: number;
+    pending_absences: number;
+    expected_attendance: number;
+  }>;
+}
+
+export interface ReductionAnalyticsPayload {
+  from_date: string;
+  to_date: string;
+  kpis: {
+    pending_applications: number;
+    approved_applications: number;
+    approved_absence_days: number;
+    provisional_credits_paise: number;
+    finalized_credits_paise: number;
+    cancelled_credits_paise: number;
+    open_attendance_conflicts: number;
+    total_active_students: number;
+  };
+  daily_heatmap: Array<{
+    day: string;
+    approved_absences: number;
+    pending_absences: number;
+    conflict_count: number;
+    credit_paise: number;
+  }>;
+  batch_stats: Array<{
+    batch_name: string;
+    active_students: number;
+    approved_days: number;
+    pending_days: number;
+    cancelled_days: number;
+    credit_paise: number;
+  }>;
+  monthly_trends: Array<{
+    absence_month: string;
+    approved_days: number;
+    finalized_paise: number;
+    provisional_paise: number;
+    cancelled_days: number;
+  }>;
 }
 
 export interface PersonalMessHistoryPayload {
@@ -981,6 +1244,8 @@ export interface PersonalMessHistoryPayload {
   upcoming_fee_changes?: MessFeeConfigurationRecord[];
   representative_benefits?: RepresentativeBenefitTransactionRecord[];
   attendance_adjustments?: ReductionAttendanceAdjustmentRecord[];
+  attendance_conflicts?: ReductionAttendanceConflictRecord[];
+  credit_lifecycle?: ReductionCreditLifecycleSummary;
   months: MessHistoryMonthSummary[];
   transactions: MessHistoryTransactionItem[];
   payments: MessHistoryPaymentItem[];
@@ -1305,6 +1570,8 @@ export interface NotificationLogRecord {
 export interface MonthlyStatementPayload {
   committee_name: string;
   billing_month: string;
+  is_closed?: boolean;
+  closed_at?: string | null;
   student: {
     id: string;
     full_name: string;
@@ -1312,6 +1579,7 @@ export interface MonthlyStatementPayload {
     university_email: string;
     program: string | null;
     academic_year: string | null;
+    batch_name?: string | null;
   };
   account: MonthlyAccountRecord | null;
   payments: PaymentRecord[];
@@ -1326,6 +1594,8 @@ export interface MonthlyStatementPayload {
     reason: string;
     created_at: string;
   }>;
+  adjustments?: MonthlyAccountAdjustmentRecord[];
   wallet_transactions: WalletTransactionRecord[];
   representative_benefits: RepresentativeBenefitTransactionRecord[];
+  month_approved_absences?: ReductionRequestRecord[];
 }

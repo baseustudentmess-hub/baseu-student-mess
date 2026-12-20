@@ -25,6 +25,7 @@ import {
   type TableColumn,
 } from '../design-system';
 import {
+  REDUCTION_CREDIT_PER_DAY_PAISE,
   formatBillingMonth,
   formatComponentStatusLabel,
   formatINR,
@@ -33,6 +34,10 @@ import {
   formatShortDate,
   paymentStatusToBadgeTone,
 } from '../domain/finance';
+import {
+  fetchMonthlyStatementData,
+} from '../services/studentService';
+import { MonthlyStatementModal } from './MonthlyStatementModal';
 import {
   fetchStudentAddonPortalData,
   type StudentAddonPortalData,
@@ -51,6 +56,7 @@ import type {
   MessHistoryCreditRow,
   MessHistoryPaymentItem,
   MessHistoryTransactionItem,
+  MonthlyStatementPayload,
   PaymentReceiptRecord,
   PersonalMessHistoryPayload,
 } from '../types/portal';
@@ -118,6 +124,8 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [selectedMonth, setSelectedMonth] = useState<string>('');
+  const [statementModal, setStatementModal] = useState<MonthlyStatementPayload | null>(null);
+  const [loadingStatement, setLoadingStatement] = useState(false);
 
   // Transaction filters
   const [txMonthFilter, setTxMonthFilter] = useState<string>('all');
@@ -152,7 +160,24 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [userId]);
+
+  const handleOpenStatement = async () => {
+    const targetMonth = selectedMonth || payload?.months[0]?.billing_month;
+    if (!userId || !targetMonth) return;
+    setLoadingStatement(true);
+    try {
+      const st = await fetchMonthlyStatementData({
+        studentId: userId,
+        billingMonth: targetMonth,
+      });
+      setStatementModal(st);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load monthly statement.');
+    } finally {
+      setLoadingStatement(false);
+    }
+  };
 
   useEffect(() => {
     loadHistory();
@@ -437,7 +462,7 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
   const dailyMealRatePaise =
     activeMonthSummary?.daily_meal_price_paise ??
     payload.fee_structure.daily_meal_price_paise ??
-    10_000;
+    REDUCTION_CREDIT_PER_DAY_PAISE;
   const creditPerDayPaise =
     payload.fee_structure.reduction_credit_per_day_paise ||
     dailyMealRatePaise;
@@ -501,6 +526,17 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
               ))}
             </Select>
           </div>
+          {userId && (activeMonthSummary?.billing_month ?? selectedMonth) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={loadingStatement}
+              onClick={handleOpenStatement}
+              leftIcon={<FileText className="w-3.5 h-3.5" />}
+            >
+              Statement (PDF)
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -670,10 +706,13 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
               />
             </p>
             <p className="text-[11px] text-[#5F6B78] mt-1">
-              Earned in{' '}
-              {activeMonthSummary
-                ? formatBillingMonth(activeMonthSummary.billing_month)
-                : 'this month'}
+              {(activeMonthSummary?.provisional_reduction_credits_paise ?? 0) > 0
+                ? `${formatINR(activeMonthSummary?.provisional_reduction_credits_paise ?? 0)} provisional (awaiting settlement)`
+                : `Earned in ${
+                    activeMonthSummary
+                      ? formatBillingMonth(activeMonthSummary.billing_month)
+                      : 'this month'
+                  }`}
             </p>
           </div>
           <div className="pt-3 border-t border-[#142238]/8 space-y-1.5 text-xs">
@@ -688,11 +727,19 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#5F6B78]">Received this cycle</span>
+              <span className="text-[#5F6B78]">Finalized in this cycle</span>
               <span className="font-medium text-[#245235] tabular-nums">
                 +{formatINR(activeMonthSummary?.credits_applied_paise ?? 0)}
               </span>
             </div>
+            {(activeMonthSummary?.excess_benefit_forfeited_paise ?? 0) > 0 && (
+              <div className="flex justify-between text-[#9E342D]">
+                <span>Above wallet cap</span>
+                <span className="font-medium tabular-nums">
+                  {formatINR(activeMonthSummary?.excess_benefit_forfeited_paise ?? 0)} forfeited
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1000,16 +1047,37 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
                 How Approved Reduction Credits Work
               </p>
               <p className="mt-1">
-                Each approved one-day mess reduction earns{' '}
-                <strong>{formatINR(creditPerDayPaise)}</strong> and is credited
-                strictly to the <strong>next calendar month&apos;s</strong> food
-                wallet. Compulsory {formatINR(fixedFeePaise)} fixed charges and
-                the {formatINR(totalFeePaise)} monthly fee payable are never
-                reduced, and pending or rejected requests earn zero credit.
+                Approved reductions remain provisional until month-end settlement,
+                then credit up to the{' '}
+                <strong>{formatINR(walletAllocPaise)} food wallet cap</strong> in
+                the following calendar month (currently{' '}
+                <strong>{formatINR(creditPerDayPaise)}/day</strong>). Compulsory{' '}
+                {formatINR(fixedFeePaise)} fixed charges are never reduced and
+                excess credit above the monthly food wallet does not carry
+                forward.
               </p>
             </div>
           </div>
         </div>
+
+        {(payload.attendance_conflicts?.length ?? 0) > 0 && (
+          <div className="px-5 sm:px-6 py-4 bg-[#FFFDF9] border-b border-[#142238]/8 space-y-2 text-xs">
+            <p className="font-semibold text-[#142238]">
+              Attendance Conflicts &amp; Verification Log
+            </p>
+            {(payload.attendance_conflicts ?? []).map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#34465D] tabular-nums">
+                  {formatShortDate(c.attendance_date)} — {c.meal_punch_count} punch(es) detected ({formatINR(c.provisional_credit_paise)})
+                </span>
+                <StatusBadge
+                  tone={c.status === 'dismissed' ? 'approved' : c.status === 'confirmed_disqualified' ? 'rejected' : 'pending'}
+                  label={c.status.replace(/_/g, ' ')}
+                />
+              </div>
+            ))}
+          </div>
+        )}
 
         <ResponsiveTable
           data={payload.reduction_credits}
@@ -1136,6 +1204,10 @@ export const StudentMessHistoryView: React.FC<StudentMessHistoryViewProps> = ({
       <AddonReceiptModal
         receipt={selectedAddonReceipt}
         onClose={() => setSelectedAddonReceipt(null)}
+      />
+      <MonthlyStatementModal
+        statement={statementModal}
+        onClose={() => setStatementModal(null)}
       />
     </div>
   );

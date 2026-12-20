@@ -33,18 +33,31 @@ import {
 } from '../domain/finance';
 import {
   addBlockedReductionDateAdmin,
+  bulkReviewReductionBatchesAdmin,
+  cancelReductionDatesAdmin,
   removeBlockedReductionDateAdmin,
   reviewReductionBatchAdmin,
   reviewReductionCancellationAdmin,
   reviewReductionRequestAdmin,
   updateBatchAdminNote,
 } from '../services/adminService';
+import {
+  AdminAttendanceConflictsTab,
+  AdminKitchenPlanningTab,
+  AdminReductionAnalyticsTab,
+  AdminSettlementRunsTab,
+} from './AdminReductionInsightsViews';
 import type {
   AdminReductionBatchView,
   AdminReductionRequestView,
+  BatchRecord,
   MessFeeConfigurationRecord,
+  ProfileRecord,
+  ReductionAttendanceConflictRecord,
   ReductionBatchStatus,
   ReductionBlockedDateRecord,
+  ReductionModificationHistoryRecord,
+  ReductionSettlementRunRecord,
 } from '../types/portal';
 
 function batchBadge(status: ReductionBatchStatus): {
@@ -54,6 +67,8 @@ function batchBadge(status: ReductionBatchStatus): {
   switch (status) {
     case 'approved':
       return { tone: 'approved', label: 'Approved' };
+    case 'partially_cancelled':
+      return { tone: 'pending', label: 'Partially Cancelled' };
     case 'rejected':
       return { tone: 'rejected', label: 'Rejected' };
     case 'cancellation_requested':
@@ -70,6 +85,11 @@ interface AdminReductionQueueViewProps {
   legacyRequests: AdminReductionRequestView[];
   blockedDates: ReductionBlockedDateRecord[];
   feeConfigurations?: MessFeeConfigurationRecord[];
+  students?: ProfileRecord[];
+  batchList?: BatchRecord[];
+  attendanceConflicts?: ReductionAttendanceConflictRecord[];
+  modificationHistory?: ReductionModificationHistoryRecord[];
+  settlementRuns?: ReductionSettlementRunRecord[];
   onRefresh: () => Promise<void>;
 }
 
@@ -78,6 +98,11 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
   legacyRequests,
   blockedDates,
   feeConfigurations = [],
+  students = [],
+  batchList = [],
+  attendanceConflicts = [],
+  modificationHistory = [],
+  settlementRuns = [],
   onRefresh,
 }) => {
   const { showToast } = useToast();
@@ -103,13 +128,34 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
     };
   }, [feeConfigurations, activeDailyRatePaise]);
 
+  const [activeSubTab, setActiveSubTab] = useState<
+    'queue' | 'conflicts' | 'settlement' | 'analytics' | 'kitchen'
+  >('queue');
+
   // Filters
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ReductionBatchStatus>(
     'all'
   );
+  const [studentBatchFilter, setStudentBatchFilter] = useState('all');
+  const [appliedDateFilter, setAppliedDateFilter] = useState('');
   const [dateFromFilter, setDateFromFilter] = useState('');
   const [dateToFilter, setDateToFilter] = useState('');
+  const [adminCancelReason, setAdminCancelReason] = useState('');
+
+  const studentBatchMap = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const s of students) map.set(s.id, s.batch_id ?? null);
+    return map;
+  }, [students]);
+
+  const openConflictsCount = useMemo(
+    () =>
+      attendanceConflicts.filter(
+        (c) => c.status === 'pending_review' || c.status === 'needs_verification'
+      ).length,
+    [attendanceConflicts]
+  );
 
   // Selection for bulk approve / reject
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
@@ -140,6 +186,10 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
     const q = search.trim().toLowerCase();
     return batches.filter((b) => {
       if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+      if (studentBatchFilter !== 'all' && studentBatchMap.get(b.student_id) !== studentBatchFilter) {
+        return false;
+      }
+      if (appliedDateFilter && b.submitted_at.slice(0, 10) !== appliedDateFilter) return false;
       if (dateFromFilter && b.to_date < dateFromFilter) return false;
       if (dateToFilter && b.from_date > dateToFilter) return false;
       if (!q) return true;
@@ -148,7 +198,16 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
       const code = b.request_code.toLowerCase();
       return name.includes(q) || roll.includes(q) || code.includes(q);
     });
-  }, [batches, search, statusFilter, dateFromFilter, dateToFilter]);
+  }, [
+    batches,
+    search,
+    statusFilter,
+    studentBatchFilter,
+    studentBatchMap,
+    appliedDateFilter,
+    dateFromFilter,
+    dateToFilter,
+  ]);
 
   const pendingSelectedBatches = useMemo(
     () =>
@@ -224,6 +283,9 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
       });
       const code = singleReviewTarget.batch.request_code;
       const days = singleReviewTarget.batch.total_days;
+      const creditAmt =
+        singleReviewTarget.batch.potential_credit_paise ||
+        days * getBatchDailyRate(singleReviewTarget.batch);
       setSingleReviewTarget(null);
       setDetailBatch(null);
       setRejectionReason('');
@@ -233,11 +295,11 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
           singleReviewTarget.decision === 'approved' ? 'success' : 'warning',
         title:
           singleReviewTarget.decision === 'approved'
-            ? `Approved ${code} (+₹${days * 100})`
+            ? `Approved ${code} (${formatINR(creditAmt)} provisional)`
             : `Rejected ${code}`,
         description:
           singleReviewTarget.decision === 'approved'
-            ? `Credited ₹${days * 100} across ${days} individual wallet transaction(s).`
+            ? `${days} date(s) marked provisional; eligible credits apply after month-end settlement.`
             : 'Rejection reason recorded and student notified.',
       });
     } catch (err) {
@@ -264,33 +326,37 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
     }
 
     setBusy(true);
-    let processed = 0;
     try {
-      for (const batch of pendingSelectedBatches) {
-        await reviewReductionBatchAdmin({
-          batchId: batch.id,
-          decision: bulkModal,
-          rejectionReason:
-            bulkModal === 'rejected' ? rejectionReason : undefined,
-        });
-        processed += 1;
-      }
+      const bulkRes = await bulkReviewReductionBatchesAdmin({
+        batchIds: pendingSelectedBatches.map((b) => b.id),
+        decision: bulkModal,
+        rejectionReason: bulkModal === 'rejected' ? rejectionReason : undefined,
+      });
       setBulkModal(null);
       setSelectedBatchIds([]);
       setRejectionReason('');
       await onRefresh();
       showToast({
-        tone: bulkModal === 'approved' ? 'success' : 'warning',
-        title: `Bulk ${bulkModal} completed (${processed} requests)`,
+        tone:
+          bulkRes.failed_count > 0
+            ? 'warning'
+            : bulkModal === 'approved'
+            ? 'success'
+            : 'info',
+        title: `Bulk ${bulkModal}: ${bulkRes.succeeded_count} succeeded${
+          bulkRes.failed_count > 0 ? `, ${bulkRes.failed_count} failed` : ''
+        }`,
         description:
           bulkModal === 'approved'
-            ? 'All selected ranges were verified and credited atomically.'
-            : 'All selected pending requests were rejected.',
+            ? `${bulkRes.total_days} eligible day(s) (${formatINR(
+                bulkRes.estimated_credit_paise
+              )} provisional) validated server-side.`
+            : 'Selected pending applications rejected.',
       });
     } catch (err) {
       showToast({
         tone: 'warning',
-        title: `Bulk action stopped after ${processed} request(s)`,
+        title: 'Bulk review failed',
         description:
           err instanceof Error ? err.message : 'Failed during bulk review.',
       });
@@ -399,7 +465,7 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
       key: 'dates',
       header: 'From – To Date',
       render: (row) => {
-        const isOptOut =
+        const isFullMonth =
           row.is_full_month_opt_out ||
           isFullCalendarMonthRange(row.from_date, row.to_date);
         return (
@@ -408,8 +474,8 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
               <p className="font-medium text-[#142238] tabular-nums">
                 {formatShortDate(row.from_date)} – {formatShortDate(row.to_date)}
               </p>
-              {isOptOut && (
-                <StatusBadge tone="compulsory" label="Full-Month Opt-Out" />
+              {isFullMonth && (
+                <StatusBadge tone="posted" label="Full-Month Reduction" />
               )}
             </div>
             <p className="text-[#5F6B78] tabular-nums mt-0.5">
@@ -423,9 +489,6 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
       key: 'days',
       header: 'Days & Impact',
       render: (row) => {
-        const isOptOut =
-          row.is_full_month_opt_out ||
-          isFullCalendarMonthRange(row.from_date, row.to_date);
         const ratePaise = getBatchDailyRate(row);
         const creditPaise =
           row.potential_credit_paise && row.potential_credit_paise > 0
@@ -434,11 +497,10 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
         return (
           <div className="text-xs tabular-nums">
             <p className="font-semibold text-[#142238]">
-              {row.total_days} day{row.total_days === 1 ? '' : 's'}
+              {row.total_days - (row.cancelled_days_count ?? 0)} / {row.total_days} day(s)
             </p>
             <p className="text-[#245235]">
-              {formatINR(creditPaise)}{' '}
-              {isOptOut ? '→ Fixed Charge Offset' : '→ Next Month Wallet'}
+              {formatINR(creditPaise)} → Next Month Wallet (Capped)
             </p>
           </div>
         );
@@ -517,6 +579,51 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
 
   return (
     <div className="space-y-6">
+      {/* Phase 3 Sub-Navigation */}
+      <div className="rounded-2xl bg-white border border-[#142238]/10 p-2 flex flex-wrap gap-1.5">
+        {(
+          [
+            { id: 'queue', label: `Applications Queue (${batches.length})` },
+            { id: 'conflicts', label: `Attendance Conflicts (${openConflictsCount})` },
+            { id: 'settlement', label: `Provisional & Settlement (${settlementRuns.length})` },
+            { id: 'analytics', label: 'Analytics & Heatmap' },
+            { id: 'kitchen', label: 'Kitchen Planning' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveSubTab(tab.id)}
+            className={[
+              'px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer',
+              activeSubTab === tab.id
+                ? 'bg-[#142238] text-white'
+                : 'text-[#5F6B78] hover:text-[#142238] hover:bg-[#F7F7F3]',
+            ].join(' ')}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeSubTab === 'conflicts' && (
+        <AdminAttendanceConflictsTab conflicts={attendanceConflicts} onRefresh={onRefresh} />
+      )}
+
+      {activeSubTab === 'settlement' && (
+        <AdminSettlementRunsTab
+          batches={batches}
+          settlementRuns={settlementRuns}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {activeSubTab === 'analytics' && <AdminReductionAnalyticsTab />}
+
+      {activeSubTab === 'kitchen' && <AdminKitchenPlanningTab />}
+
+      {activeSubTab === 'queue' && (
+      <>
       {/* Main Multi-Day Queue */}
       <div className="rounded-2xl bg-white border border-[#142238]/10 overflow-hidden">
         <div className="px-5 sm:px-6 py-4 border-b border-[#142238]/8 space-y-4">
@@ -526,9 +633,7 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
                 Date-Range Reduction Requests ({filteredBatches.length})
               </h2>
               <p className="text-xs text-[#5F6B78] mt-0.5">
-                Partial reductions credit {formatINR(activeDailyRatePaise)}/day
-                to the next month&apos;s food wallet; approved full-month
-                reductions opt out the food wallet and offset fixed charges.
+                Every application requires manual review. Approved dates stay provisional during the absence month and credit next month&apos;s food wallet up to the wallet cap ({formatINR(activeDailyRatePaise)}/day; fixed charges stay payable).
               </p>
             </div>
 
@@ -558,7 +663,7 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
             <SearchInput
               ariaLabel="Search student name or registration number"
               value={search}
@@ -578,22 +683,46 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
               <option value="all">All Statuses</option>
               <option value="pending">Pending</option>
               <option value="approved">Approved</option>
+              <option value="partially_cancelled">Partially Cancelled</option>
               <option value="rejected">Rejected</option>
               <option value="cancellation_requested">
                 Cancellation Requested
               </option>
               <option value="cancelled">Cancelled</option>
             </Select>
+            <Select
+              compact
+              aria-label="Filter by batch"
+              value={studentBatchFilter}
+              onChange={(e) => setStudentBatchFilter(e.target.value)}
+            >
+              <option value="all">All Batches</option>
+              {batchList.map((bt) => (
+                <option key={bt.id} value={bt.id}>
+                  {bt.name}
+                </option>
+              ))}
+            </Select>
             <input
               type="date"
-              aria-label="Filter from date"
+              aria-label="Filter application submission date"
+              title="Application Submission Date"
+              value={appliedDateFilter}
+              onChange={(e) => setAppliedDateFilter(e.target.value)}
+              className="h-9 px-3 rounded-lg bg-white text-xs border border-[#142238]/14"
+            />
+            <input
+              type="date"
+              aria-label="Filter absence from date"
+              title="Absence From Date"
               value={dateFromFilter}
               onChange={(e) => setDateFromFilter(e.target.value)}
               className="h-9 px-3 rounded-lg bg-white text-xs border border-[#142238]/14"
             />
             <input
               type="date"
-              aria-label="Filter to date"
+              aria-label="Filter absence to date"
+              title="Absence To Date"
               value={dateToFilter}
               onChange={(e) => setDateToFilter(e.target.value)}
               className="h-9 px-3 rounded-lg bg-white text-xs border border-[#142238]/14"
@@ -859,12 +988,13 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
               </div>
             )}
 
-            <div className="rounded-xl border border-[#142238]/10 max-h-44 overflow-y-auto">
+            <div className="rounded-xl border border-[#142238]/10 max-h-60 overflow-y-auto">
               <table className="w-full text-xs">
                 <thead className="bg-[#F7F7F3] text-[#5F6B78]">
                   <tr>
                     <th className="text-left px-3 py-2 font-medium">Date</th>
-                    <th className="text-right px-3 py-2 font-medium">Status</th>
+                    <th className="text-left px-3 py-2 font-medium">Status</th>
+                    <th className="text-right px-3 py-2 font-medium">Date Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#142238]/8">
@@ -873,7 +1003,7 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
                       <td className="px-3 py-1.5 tabular-nums text-[#142238]">
                         {formatShortDate(d.requested_date)}
                       </td>
-                      <td className="px-3 py-1.5 text-right">
+                      <td className="px-3 py-1.5">
                         <StatusBadge
                           tone={
                             d.status === 'approved'
@@ -884,14 +1014,118 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
                               ? 'posted'
                               : 'pending'
                           }
-                          label={d.status}
+                          label={
+                            d.settlement_status
+                              ? `${d.status} · ${d.settlement_status.replace(/_/g, ' ')}`
+                              : d.status
+                          }
                         />
+                      </td>
+                      <td className="px-3 py-1.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {d.status === 'pending' && (
+                            <Button
+                              variant="approve"
+                              size="sm"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                try {
+                                  await reviewReductionRequestAdmin({
+                                    requestId: d.id,
+                                    decision: 'approved',
+                                  });
+                                  await onRefresh();
+                                  setDetailBatch(null);
+                                  showToast({
+                                    tone: 'success',
+                                    title: `Approved ${formatShortDate(d.requested_date)}`,
+                                  });
+                                } catch (err) {
+                                  showToast({
+                                    tone: 'warning',
+                                    title: 'Action failed',
+                                    description: err instanceof Error ? err.message : 'Failed.',
+                                  });
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Approve
+                            </Button>
+                          )}
+                          {(d.status === 'pending' || d.status === 'approved') && (
+                            <Button
+                              variant="reject"
+                              size="sm"
+                              disabled={busy}
+                              onClick={async () => {
+                                const reason =
+                                  adminCancelReason.trim().length >= 5
+                                    ? adminCancelReason.trim()
+                                    : 'Cancelled by Mess Office administrator';
+                                setBusy(true);
+                                try {
+                                  await cancelReductionDatesAdmin({
+                                    requestIds: [d.id],
+                                    reason,
+                                  });
+                                  await onRefresh();
+                                  setDetailBatch(null);
+                                  showToast({
+                                    tone: 'info',
+                                    title: `Cancelled ${formatShortDate(d.requested_date)}`,
+                                  });
+                                } catch (err) {
+                                  showToast({
+                                    tone: 'warning',
+                                    title: 'Cancel failed',
+                                    description: err instanceof Error ? err.message : 'Failed.',
+                                  });
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Cancel Date
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            <Input
+              label="Optional Admin Cancellation Reason (min 5 chars if overriding)"
+              value={adminCancelReason}
+              onChange={(e) => setAdminCancelReason(e.target.value)}
+              placeholder="Reason for per-date cancellation / override"
+            />
+
+            {modificationHistory.filter((h) => h.batch_id === detailBatch.id).length > 0 && (
+              <div className="rounded-xl border border-[#142238]/10 p-3 space-y-1.5 text-xs">
+                <p className="font-semibold text-[#142238]">Audit &amp; Modification History</p>
+                <div className="max-h-32 overflow-y-auto space-y-1">
+                  {modificationHistory
+                    .filter((h) => h.batch_id === detailBatch.id)
+                    .map((h) => (
+                      <div key={h.id} className="flex justify-between gap-2 text-[#5F6B78]">
+                        <span>
+                          <strong className="text-[#142238] capitalize">
+                            {h.action_type.replace(/_/g, ' ')}
+                          </strong>
+                          {h.reason ? ` — ${h.reason}` : ''}
+                        </span>
+                        <span className="tabular-nums shrink-0">{formatShortDate(h.created_at)}</span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-2">
               <Textarea
@@ -1038,7 +1272,33 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
         }
       >
         <div className="space-y-3 text-xs">
-          <p className="font-medium text-[#142238]">Affected Date Ranges:</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+            <div className="rounded-lg bg-[#F7F7F3] border border-[#142238]/10 p-2.5">
+              <span className="text-[10px] text-[#5F6B78] block">Applications</span>
+              <strong className="text-sm text-[#142238]">{pendingSelectedBatches.length}</strong>
+            </div>
+            <div className="rounded-lg bg-[#F7F7F3] border border-[#142238]/10 p-2.5">
+              <span className="text-[10px] text-[#5F6B78] block">Unique Students</span>
+              <strong className="text-sm text-[#142238]">
+                {new Set(pendingSelectedBatches.map((b) => b.student_id)).size}
+              </strong>
+            </div>
+            <div className="rounded-lg bg-[#F7F7F3] border border-[#142238]/10 p-2.5">
+              <span className="text-[10px] text-[#5F6B78] block">Eligible Days</span>
+              <strong className="text-sm text-[#142238]">
+                {pendingSelectedBatches.reduce((s, b) => s + b.total_days, 0)}
+              </strong>
+            </div>
+            <div className="rounded-lg bg-[#EEF4EF] border border-[#9DBBA5]/50 p-2.5">
+              <span className="text-[10px] text-[#245235] block">Provisional Impact</span>
+              <strong className="text-sm text-[#245235]">
+                {formatINR(
+                  pendingSelectedBatches.reduce((s, b) => s + b.potential_credit_paise, 0)
+                )}
+              </strong>
+            </div>
+          </div>
+          <p className="font-medium text-[#142238]">Selected Date Ranges:</p>
           <ul className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3 space-y-1.5 max-h-44 overflow-y-auto">
             {pendingSelectedBatches.map((b) => (
               <li key={b.id} className="flex justify-between gap-2">
@@ -1047,7 +1307,7 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
                   {formatShortDate(b.from_date)} – {formatShortDate(b.to_date)}
                 </span>
                 <span className="font-semibold tabular-nums">
-                  {b.total_days}d
+                  {b.total_days}d · {formatINR(b.potential_credit_paise)}
                 </span>
               </li>
             ))}
@@ -1110,6 +1370,8 @@ export const AdminReductionQueueView: React.FC<AdminReductionQueueViewProps> = (
           </div>
         )}
       </Modal>
+      </>
+      )}
     </div>
   );
 };

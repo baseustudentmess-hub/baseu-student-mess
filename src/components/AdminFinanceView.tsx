@@ -51,6 +51,7 @@ import {
   resolveFeeConfigurationForMonth,
 } from '../domain/finance';
 import {
+  adjustMonthlyAccountAdmin,
   fetchMonthlyStatementAdmin,
   generateMonthlyBillingAdmin,
   updatePaymentSettingsAdmin,
@@ -205,6 +206,17 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
   const [statementLoadingStudentId, setStatementLoadingStudentId] = useState<
     string | null
   >(null);
+  const [showAllLedgerRows, setShowAllLedgerRows] = useState(false);
+  const [adjustTarget, setAdjustTarget] = useState<{
+    student: ProfileRecord;
+    account: MonthlyAccountRecord;
+  } | null>(null);
+  const [adjComponent, setAdjComponent] = useState<'fixed_charge' | 'food_wallet'>('food_wallet');
+  const [adjType, setAdjType] = useState<'credit' | 'debit' | 'reversal' | 'post_close_correction' | 'conflict_resolution'>('credit');
+  const [adjRupees, setAdjRupees] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjEvidence, setAdjEvidence] = useState('');
+  const [adjSubmitting, setAdjSubmitting] = useState(false);
 
   // Generate billing modal
   const [billingModalOpen, setBillingModalOpen] = useState(false);
@@ -282,9 +294,9 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
     ).length;
     const upiAwaitingCount = payments.filter(
       (p) =>
-        (p.payment_method === 'upi_qr' ||
-          p.payment_method === 'dynamic_upi_qr') &&
-        p.payment_status === 'pending_verification'
+        ['upi_qr', 'dynamic_upi_qr', 'bank_qr', 'rep_qr', 'cc_qr'].includes(
+          p.payment_method
+        ) && p.payment_status === 'pending_verification'
     ).length;
     const failedCount = payments.filter(
       (p) => p.payment_status === 'failed'
@@ -377,17 +389,17 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
     }, 0);
 
     const unpaidWalletPaise = monthAccounts.reduce((sum, a) => {
-      if (a.is_full_month_opt_out || a.wallet_payment_status === 'paid') {
+      if (a.wallet_payment_status === 'paid') {
         return sum;
       }
-      return sum + a.base_food_wallet_paise;
+      return sum + (a.wallet_payable_paise ?? a.base_food_wallet_paise);
     }, 0);
 
     const fullMonthOptOutCount = monthAccounts.filter(
       (a) => a.is_full_month_opt_out
     ).length;
     const partialReductionCount = monthAccounts.filter(
-      (a) => !a.is_full_month_opt_out && a.reduction_credit_paise > 0
+      (a) => a.reduction_credit_paise > 0
     ).length;
     const creditsAdjustedFixedPaise = monthAccounts.reduce(
       (sum, a) => sum + (a.reduction_credit_adjusted_paise ?? 0),
@@ -411,7 +423,7 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
         0
       ),
     };
-  }, [allMonthlyAccounts, payments, selectedMonth]);
+  }, [allMonthlyAccounts, payments, selectedMonth, selectedMonthDefaultFixedPaise]);
 
   const studentLedgerRows = useMemo(() => {
     const q = studentLedgerSearch.trim().toLowerCase();
@@ -1383,6 +1395,9 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
               onChange={(e) => setMethodFilter(e.target.value)}
             >
               <option value="all">All Methods</option>
+              <option value="rep_qr">Batch Representative QR</option>
+              <option value="cc_qr">CC — Central Collection</option>
+              <option value="bank_qr">Direct Bank QR</option>
               <option value="dynamic_upi_qr">Dynamic UPI QR</option>
               <option value="upi_qr">UPI QR</option>
               <option value="razorpay_online">Razorpay Online</option>
@@ -1513,7 +1528,7 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#142238]/8">
-              {studentLedgerRows.slice(0, 25).map(({ student, account }) => {
+              {(showAllLedgerRows ? studentLedgerRows : studentLedgerRows.slice(0, 25)).map(({ student, account }) => {
                 const excessOut = account?.carried_out_excess_credit_paise ?? 0;
                 const fixedPay =
                   account?.fixed_payable_paise ??
@@ -1542,23 +1557,37 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
                     <td className="py-3 px-4">
                       <StatusBadge
                         tone={paymentStatusToBadgeTone(
-                          account?.is_full_month_opt_out
-                            ? 'posted'
-                            : account?.wallet_payment_status ?? 'unpaid'
+                          account?.wallet_payment_status ?? 'unpaid'
                         )}
                         label={formatComponentStatusLabel(
-                          account?.wallet_payment_status,
-                          account?.is_full_month_opt_out
+                          account?.wallet_payment_status
                         )}
                       />
                     </td>
                     <td className="py-3 px-4 text-right font-semibold tabular-nums text-[#142238]">
                       {excessOut > 0
-                        ? `−${formatINR(excessOut)} (Excess)`
-                        : formatINR(fixedPay)}
+                        ? `−${formatINR(excessOut)} (Overpaid)`
+                        : formatINR(fixedPay + (account?.wallet_payable_paise ?? 0))}
                     </td>
                     <td className="py-3 px-5 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        {account && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setAdjustTarget({ student, account });
+                              setAdjComponent('food_wallet');
+                              setAdjType('credit');
+                              setAdjRupees('');
+                              setAdjReason('');
+                              setAdjEvidence('');
+                            }}
+                            leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+                          >
+                            Adjust
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1583,6 +1612,21 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
             </tbody>
           </table>
         </div>
+        {studentLedgerRows.length > 25 && (
+          <div className="px-5 py-3 border-t border-[#142238]/8 bg-[#F7F7F3]/40 flex items-center justify-between text-xs text-[#5F6B78]">
+            <span className="tabular-nums">
+              Showing {showAllLedgerRows ? studentLedgerRows.length : 25} of{' '}
+              {studentLedgerRows.length} student accounts
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowAllLedgerRows((prev) => !prev)}
+            >
+              {showAllLedgerRows ? 'Show Top 25' : `Show All ${studentLedgerRows.length}`}
+            </Button>
+          </div>
+        )}
       </section>
 
       {/* Modal: Student-Level Transaction History */}
@@ -2070,6 +2114,117 @@ export const AdminFinanceView: React.FC<AdminFinanceViewProps> = ({
         statement={activeStatement}
         onClose={() => setActiveStatement(null)}
       />
+
+      {/* Authorized Monthly Account Adjustment Modal */}
+      <Modal
+        open={Boolean(adjustTarget)}
+        onClose={() => !adjSubmitting && setAdjustTarget(null)}
+        title="Authorized Monthly Account Adjustment"
+        subtitle={
+          adjustTarget
+            ? `${adjustTarget.student.full_name} (${adjustTarget.student.student_roll_no ?? '—'}) · ${formatBillingMonth(adjustTarget.account.billing_month)}`
+            : undefined
+        }
+        footer={
+          adjustTarget && (
+            <>
+              <Button variant="secondary" disabled={adjSubmitting} onClick={() => setAdjustTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={adjSubmitting}
+                onClick={async () => {
+                  const rupees = Number(adjRupees);
+                  if (!Number.isFinite(rupees) || rupees === 0) {
+                    showToast({ tone: 'warning', title: 'Invalid amount', description: 'Enter a non-zero adjustment amount in rupees (use negative for credit/waiver or positive for charge).' });
+                    return;
+                  }
+                  if (adjReason.trim().length < 5) {
+                    showToast({ tone: 'warning', title: 'Reason required', description: 'Enter an audit reason (min 5 characters).' });
+                    return;
+                  }
+                  setAdjSubmitting(true);
+                  try {
+                    await adjustMonthlyAccountAdmin({
+                      monthlyAccountId: adjustTarget.account.id,
+                      component: adjComponent,
+                      adjustmentType: adjType,
+                      amountPaise: Math.round(rupees * 100),
+                      reason: adjReason,
+                      evidenceNote: adjEvidence,
+                    });
+                    setAdjustTarget(null);
+                    await onRefresh();
+                    showToast({
+                      tone: 'success',
+                      title: 'Adjustment recorded',
+                      description: 'Immutable wallet ledger and monthly balance updated.',
+                    });
+                  } catch (err) {
+                    showToast({
+                      tone: 'warning',
+                      title: 'Adjustment failed',
+                      description: err instanceof Error ? err.message : 'Unable to apply adjustment.',
+                    });
+                  } finally {
+                    setAdjSubmitting(false);
+                  }
+                }}
+              >
+                Apply Audited Adjustment
+              </Button>
+            </>
+          )
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Component"
+              value={adjComponent}
+              onChange={(e) => setAdjComponent(e.target.value as 'fixed_charge' | 'food_wallet')}
+            >
+              <option value="food_wallet">Food Wallet Charge</option>
+              <option value="fixed_charge">Fixed Establishment Charge</option>
+            </Select>
+            <Select
+              label="Adjustment Type"
+              value={adjType}
+              onChange={(e) =>
+                setAdjType(
+                  e.target.value as 'credit' | 'debit' | 'reversal' | 'post_close_correction' | 'conflict_resolution'
+                )
+              }
+            >
+              <option value="credit">Credit / Reduction (-₹)</option>
+              <option value="debit">Debit / Additional Charge (+₹)</option>
+              <option value="reversal">Reversal</option>
+              <option value="post_close_correction">Post-Close Correction</option>
+              <option value="conflict_resolution">Conflict Resolution</option>
+            </Select>
+          </div>
+          <Input
+            label="Signed Amount (₹ — negative reduces due, positive increases due)"
+            type="number"
+            placeholder="-500 or 200"
+            value={adjRupees}
+            onChange={(e) => setAdjRupees(e.target.value)}
+          />
+          <Textarea
+            label="Mandatory Audit Reason (min 5 chars) *"
+            rows={2}
+            value={adjReason}
+            onChange={(e) => setAdjReason(e.target.value)}
+          />
+          <Input
+            label="Supporting Evidence Reference (Optional)"
+            value={adjEvidence}
+            onChange={(e) => setAdjEvidence(e.target.value)}
+            placeholder="Committee resolution / ticket reference"
+          />
+        </div>
+      </Modal>
         </div>
       )}
     </div>

@@ -27,9 +27,10 @@ describe('BASE University financial rules (integer paise)', () => {
     expect(summary.baseFoodWalletPaise).toBe(300_000);
     expect(summary.totalMonthlyFeePaise).toBe(470_000);
     expect(summary.carriedForwardCreditsPaise).toBe(50_000);
-    expect(summary.totalAvailableWalletPaise).toBe(350_000);
+    expect(summary.totalAvailableWalletPaise).toBe(300_000);
+    expect(summary.netFoodWalletChargePaise).toBe(250_000);
     expect(summary.potentialNextCycleCreditPaise).toBe(20_000);
-    expect(formatINR(summary.totalAvailableWalletPaise)).toBe('₹3,500');
+    expect(formatINR(summary.totalAvailableWalletPaise)).toBe('₹3,000');
   });
 
   it('calculates ₹100 per approved day and never reduces fixed charges', () => {

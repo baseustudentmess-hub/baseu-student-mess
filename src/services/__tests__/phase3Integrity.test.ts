@@ -25,7 +25,7 @@ const sampleAccounts: MonthlyAccountRecord[] = [
     reduction_credit_paise: 50_000, // ₹500 top-up
     total_food_wallet_paise: 350_000, // ₹3,500 available wallet
     total_monthly_fee_paise: TOTAL_MONTHLY_PAYABLE_PAISE,
-    amount_payable_paise: TOTAL_MONTHLY_PAYABLE_PAISE, // Still ₹4,700 payable
+    amount_payable_paise: 0, // Paid in full
     payment_status: 'paid',
     due_date: null,
     paid_at: '2026-12-05T10:00:00Z',
@@ -41,7 +41,7 @@ const sampleAccounts: MonthlyAccountRecord[] = [
     reduction_credit_paise: 20_000,
     total_food_wallet_paise: 320_000,
     total_monthly_fee_paise: TOTAL_MONTHLY_PAYABLE_PAISE,
-    amount_payable_paise: TOTAL_MONTHLY_PAYABLE_PAISE,
+    amount_payable_paise: 450_000, // Net payable after ₹200 credit
     payment_status: 'pending_verification',
     due_date: null,
     paid_at: null,
@@ -125,9 +125,9 @@ describe('Phase 3 payment reconciliation and financial integrity', () => {
     );
 
     expect(summary.accountCount).toBe(2);
-    expect(summary.expectedCollectionPaise).toBe(940_000); // 2 × ₹4,700
+    expect(summary.expectedCollectionPaise).toBe(870_000); // (₹4,700 - ₹500) + (₹4,700 - ₹200)
     expect(summary.actualVerifiedCollectionPaise).toBe(470_000); // Only 1 verified
-    expect(summary.outstandingCollectionPaise).toBe(470_000);
+    expect(summary.outstandingCollectionPaise).toBe(450_000);
     expect(summary.fixedChargeAllocationPaise).toBe(340_000);
     expect(summary.baseFoodWalletAllocationPaise).toBe(600_000);
     expect(summary.reductionCreditsAllocatedPaise).toBe(70_000); // ₹500 + ₹200

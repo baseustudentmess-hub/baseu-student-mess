@@ -118,18 +118,32 @@ BEGIN
   PERFORM public.review_reduction_request(v_req_id, 'approved', NULL);
 
   v_dest_month := (date_trunc('month', v_req_date)::date + INTERVAL '1 month')::date;
+
+  -- Confirm approval keeps credit provisional until month-end settlement
+  IF EXISTS (
+    SELECT 1 FROM public.monthly_accounts
+    WHERE student_id = '11111111-1111-1111-1111-111111111111'
+      AND billing_month = v_dest_month
+      AND reduction_credit_paise > 0
+  ) THEN
+    RAISE EXCEPTION 'FAIL: Credit applied prior to month-end settlement!';
+  END IF;
+
+  -- Settle absence month -> credits ₹100 to next month food wallet while fixed charges stay ₹1,700
+  PERFORM public.admin_settle_month_reductions(date_trunc('month', v_req_date)::date, 'admin_manual', FALSE);
+
   SELECT * INTO v_acct
   FROM public.monthly_accounts
   WHERE student_id = '11111111-1111-1111-1111-111111111111'
     AND billing_month = v_dest_month;
 
-  IF v_acct.fixed_charge_paise <> 170000 OR v_acct.reduction_credit_paise <> 10000 OR v_acct.total_food_wallet_paise <> 310000 THEN
+  IF v_acct.fixed_charge_paise <> 170000 OR v_acct.reduction_credit_paise <> 10000 OR v_acct.wallet_payable_paise <> 290000 OR v_acct.amount_payable_paise <> 460000 THEN
     RAISE EXCEPTION 'FAIL: Unexpected monthly_accounts balances: %', row_to_json(v_acct);
   END IF;
 
   SELECT count(*) INTO v_tx_count
   FROM public.wallet_transactions
-  WHERE reference_id = v_req_id AND transaction_type = 'reduction_credit';
+  WHERE monthly_account_id = v_acct.id AND transaction_type = 'reduction_credit';
 
   IF v_tx_count <> 1 THEN
     RAISE EXCEPTION 'FAIL: Expected 1 reduction_credit transaction, found %', v_tx_count;
@@ -139,7 +153,7 @@ BEGIN
   BEGIN
     PERFORM public.review_reduction_request(v_req_id, 'approved', NULL);
     RAISE EXCEPTION 'FAIL: Duplicate approval succeeded!';
-  EXCEPTION WHEN unique_violation THEN
+  EXCEPTION WHEN SQLSTATE '23505' THEN
     NULL;
   END;
 END $$;

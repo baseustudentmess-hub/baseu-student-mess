@@ -24,6 +24,7 @@ import {
   type TableColumn,
 } from '../design-system';
 import {
+  BASE_FOOD_WALLET_PAISE,
   REDUCTION_CREDIT_PER_DAY_PAISE,
   expandDateRangeInclusive,
   formatBillingMonth,
@@ -33,21 +34,24 @@ import {
   getCurrentIstDateString,
   getTomorrowIstDateString,
   groupDatesByCreditDestination,
+  isDateCancellableForStudent,
   isDateEligibleForReduction,
-  isDateRangeCancellable,
   isFullCalendarMonthRange,
   resolveCreditDestinationMonth,
   resolveFeeConfigurationForMonth,
 } from '../domain/finance';
 import {
+  cancelFutureReductionDatesStudent,
   markStudentNotificationsRead,
-  requestReductionCancellation,
   submitDateRangeReductionRequest,
 } from '../services/studentService';
 import type {
   MessFeeConfigurationRecord,
+  ReductionAttendanceConflictRecord,
   ReductionBatchStatus,
   ReductionBlockedDateRecord,
+  ReductionCreditLifecycleSummary,
+  ReductionModificationHistoryRecord,
   ReductionRequestBatchRecord,
   ReductionRequestRecord,
   StudentNotificationRecord,
@@ -60,6 +64,8 @@ function batchStatusBadge(status: ReductionBatchStatus): {
   switch (status) {
     case 'approved':
       return { tone: 'approved', label: 'Approved' };
+    case 'partially_cancelled':
+      return { tone: 'pending', label: 'Partially Cancelled' };
     case 'rejected':
       return { tone: 'rejected', label: 'Rejected' };
     case 'cancellation_requested':
@@ -125,8 +131,24 @@ export const StudentReductionApplyView: React.FC<
         map.set(r.requested_date, r);
       }
     }
+    const cancelledMap = new Map<string, ReductionRequestRecord>();
+    for (const r of requests) {
+      if (r.status === 'cancelled') {
+        cancelledMap.set(r.requested_date, r);
+      }
+    }
     return map;
   }, [requests]);
+
+  const cancelledByDate = useMemo(() => {
+    const map = new Map<string, ReductionRequestRecord>();
+    for (const r of requests) {
+      if (r.status === 'cancelled' && !requestByDate.has(r.requested_date)) {
+        map.set(r.requested_date, r);
+      }
+    }
+    return map;
+  }, [requests, requestByDate]);
 
   const blockedByDate = useMemo(() => {
     const map = new Map<string, ReductionBlockedDateRecord>();
@@ -213,9 +235,24 @@ export const StudentReductionApplyView: React.FC<
     const allocations = groupDatesByCreditDestination(
       expanded,
       getDailyRateForDate
-    );
+    ).map((alloc) => {
+      const capPaise =
+        resolveFeeConfigurationForMonth(feeConfigurations, alloc.destinationMonth)
+          ?.monthly_meal_allocation_paise ?? BASE_FOOD_WALLET_PAISE;
+      const cappedCreditPaise = Math.min(capPaise, alloc.creditPaise);
+      return {
+        ...alloc,
+        walletCapPaise: capPaise,
+        cappedCreditPaise,
+        forfeitedExcessPaise: Math.max(0, alloc.creditPaise - cappedCreditPaise),
+      };
+    });
     const potentialCreditPaise = expanded.reduce(
       (sum, d) => sum + getDailyRateForDate(d),
+      0
+    );
+    const totalEstimatedCappedPaise = allocations.reduce(
+      (sum, a) => sum + a.cappedCreditPaise,
       0
     );
 
@@ -236,9 +273,10 @@ export const StudentReductionApplyView: React.FC<
       blockedInRange,
       allocations,
       potentialCreditPaise,
+      totalEstimatedCappedPaise,
       hasIssue,
     };
-  }, [fromDate, toDate, requestByDate, blockedByDate, getDailyRateForDate]);
+  }, [fromDate, toDate, requestByDate, blockedByDate, getDailyRateForDate, feeConfigurations]);
 
   // Calendar month days generator
   const calendarGrid = useMemo(() => {
@@ -297,7 +335,7 @@ export const StudentReductionApplyView: React.FC<
     }
     if (rangeAnalysis.exceedsMax) {
       setFormError(
-        'A single reduction request cannot exceed 31 days.'
+        'A single reduction request cannot exceed 62 days (cross-month allowed).'
       );
       return;
     }
@@ -597,43 +635,43 @@ export const StudentReductionApplyView: React.FC<
                 </div>
 
                 <div className="space-y-1 text-[#34465D]">
-                  {isFullMonthSelection ? (
-                    <div className="rounded-lg bg-[#EEF4EF] border border-[#9DBBA5]/60 p-3 space-y-1 text-[#245235]">
+                  {isFullMonthSelection && (
+                    <div className="rounded-lg bg-[#F9F3E6] border border-[#C8AD7F]/60 p-3 space-y-1 text-[#6F5524] mb-2">
                       <p className="font-semibold text-[#142238]">
-                        Full-Month Food Component Opt-Out (
+                        Full-Month Reduction Policy (
                         {formatBillingMonth(`${fromDate.slice(0, 7)}-01`)})
                       </p>
                       <p>
-                        Approving all calendar days waives the normal base food
-                        wallet for that month and offsets your compulsory fixed
-                        charges using eligible reduction credits ({' '}
-                        {formatINR(rangeAnalysis.potentialCreditPaise)} max
-                        before attendance adjustments). Any credit above your
-                        fixed charge carries forward indefinitely.
+                        Submitting a full-month reduction does not cancel your
+                        current month&apos;s compulsory fixed charges. Finalized
+                        credits are capped at the destination month&apos;s food
+                        wallet limit (excess is not carried forward) and apply
+                        to next month&apos;s food wallet after month-end settlement.
                       </p>
                     </div>
-                  ) : (
-                    <>
-                      <p className="font-medium text-[#142238]">
-                        Target Credit Allocation (After Committee Approval):
-                      </p>
-                      {rangeAnalysis.allocations.map((alloc) => (
-                        <p key={alloc.destinationMonth} className="tabular-nums">
-                          • {alloc.dayCount} day(s) →{' '}
-                          <strong>
-                            {formatBillingMonth(alloc.destinationMonth)} Food
-                            Wallet
-                          </strong>{' '}
-                          ({formatINR(alloc.creditPaise)} estimated)
-                        </p>
-                      ))}
-                      <p className="text-[11px] text-[#5F6B78] pt-1">
-                        Estimated potential credit only. Credits are awarded
-                        only after committee approval and never reduce
-                        compulsory fixed charges or the monthly fee payable.
-                      </p>
-                    </>
                   )}
+                  <p className="font-medium text-[#142238]">
+                    Estimated Credit Allocation (Manual Approval + Month-End Settlement Required):
+                  </p>
+                  {rangeAnalysis.allocations.map((alloc) => (
+                    <p key={alloc.destinationMonth} className="tabular-nums">
+                      • {alloc.dayCount} day(s) →{' '}
+                      <strong>
+                        {formatBillingMonth(alloc.destinationMonth)} Food Wallet
+                      </strong>{' '}
+                      (Gross {formatINR(alloc.creditPaise)} · Wallet cap{' '}
+                      {formatINR(alloc.walletCapPaise)} · After cap:{' '}
+                      <strong>{formatINR(alloc.cappedCreditPaise)}</strong>)
+                    </p>
+                  ))}
+                  <p className="text-[11px] text-[#5F6B78] pt-1">
+                    Estimated after cap:{' '}
+                    <strong className="text-[#142238]">
+                      {formatINR(rangeAnalysis.totalEstimatedCappedPaise)}
+                    </strong>
+                    . Credits remain provisional during the absence month, check
+                    attendance logs, and settle at month-end.
+                  </p>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -731,6 +769,7 @@ export const StudentReductionApplyView: React.FC<
               {calendarGrid.map((cell, idx) => {
                 if (!cell) return <div key={`empty-${idx}`} />;
                 const existing = requestByDate.get(cell.dateIso);
+                const cancelledPrev = cancelledByDate.get(cell.dateIso);
                 const blocked = blockedByDate.get(cell.dateIso);
                 const eligible = isDateEligibleForReduction(cell.dateIso);
                 const isSelected = selectedSet.has(cell.dateIso);
@@ -741,6 +780,13 @@ export const StudentReductionApplyView: React.FC<
                 if (!eligible) {
                   cellStyle =
                     'bg-white text-[#5F6B78]/40 border-transparent cursor-not-allowed';
+                } else if (
+                  existing?.settlement_status === 'under_attendance_review' ||
+                  existing?.settlement_status === 'held_conflict' ||
+                  existing?.settlement_status === 'disqualified'
+                ) {
+                  cellStyle =
+                    'bg-[#F9F3E6] text-[#9E342D] border-[#C8AD7F] font-semibold cursor-not-allowed';
                 } else if (existing?.status === 'approved') {
                   cellStyle =
                     'bg-[#EEF4EF] text-[#245235] border-[#9DBBA5] font-semibold cursor-not-allowed';
@@ -750,6 +796,9 @@ export const StudentReductionApplyView: React.FC<
                 } else if (existing?.status === 'rejected') {
                   cellStyle =
                     'bg-[#FDF2F1] text-[#9E342D] border-[#9E342D]/35 font-semibold cursor-not-allowed';
+                } else if (cancelledPrev && !isSelected) {
+                  cellStyle =
+                    'bg-[#F0F2F5] text-[#5F6B78] border-[#142238]/20 border-dashed hover:border-[#142238]/50';
                 } else if (blocked) {
                   cellStyle =
                     'bg-[#F0F2F5] text-[#34465D] border-[#34465D]/30 cursor-not-allowed line-through';
@@ -799,6 +848,14 @@ export const StudentReductionApplyView: React.FC<
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#FDF2F1] border border-[#9E342D]/40" />
                 Rejected
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#F9F3E6] border border-[#9E342D]" />
+                Conflict
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#F0F2F5] border border-dashed border-[#5F6B78]" />
+                Cancelled
               </span>
             </div>
           </div>
@@ -910,6 +967,9 @@ interface StudentApplicationsHistoryViewProps {
   requests: ReductionRequestRecord[];
   batches: ReductionRequestBatchRecord[];
   notifications: StudentNotificationRecord[];
+  attendanceConflicts?: ReductionAttendanceConflictRecord[];
+  modificationHistory?: ReductionModificationHistoryRecord[];
+  creditLifecycle?: ReductionCreditLifecycleSummary | null;
   feeConfigurations?: MessFeeConfigurationRecord[];
   onRefresh: () => Promise<void>;
   onApplyNow: () => void;
@@ -921,6 +981,9 @@ export const StudentApplicationsHistoryView: React.FC<
   requests,
   batches,
   notifications,
+  attendanceConflicts = [],
+  modificationHistory = [],
+  creditLifecycle = null,
   feeConfigurations = [],
   onRefresh,
   onApplyNow,
@@ -928,6 +991,7 @@ export const StudentApplicationsHistoryView: React.FC<
   const { showToast } = useToast();
   const [selectedBatch, setSelectedBatch] =
     useState<ReductionRequestBatchRecord | null>(null);
+  const [selectedCancelDateIds, setSelectedCancelDateIds] = useState<string[]>([]);
   const [cancelTarget, setCancelTarget] =
     useState<ReductionRequestBatchRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -986,22 +1050,32 @@ export const StudentApplicationsHistoryView: React.FC<
   };
 
   const handleConfirmCancellation = async () => {
-    if (!cancelTarget) return;
+    const futureIdsToCancel =
+      selectedCancelDateIds.length > 0
+        ? selectedCancelDateIds
+        : (cancelTarget?.dates ?? [])
+            .filter((d) =>
+              isDateCancellableForStudent(d.status, d.requested_date, d.settlement_status)
+            )
+            .map((d) => d.id);
+    if (futureIdsToCancel.length === 0) return;
     setCancelling(true);
     try {
-      await requestReductionCancellation({
-        batchId: cancelTarget.id,
+      const res = await cancelFutureReductionDatesStudent({
+        requestIds: futureIdsToCancel,
         reason: cancelReason,
       });
       setCancelTarget(null);
+      setSelectedCancelDateIds([]);
       setCancelReason('');
       setSelectedBatch(null);
       await onRefresh();
       showToast({
-        tone: 'info',
-        title: 'Cancellation request submitted',
-        description:
-          'Your cancellation request is pending Mess Committee approval.',
+        tone: 'success',
+        title: `${res.cancelled_count} Future Date(s) Cancelled`,
+        description: `Remaining approved dates are preserved; ${formatINR(
+          res.cancelled_credit_paise
+        )} provisional credit released.`,
       });
     } catch (err) {
       showToast({
@@ -1010,7 +1084,7 @@ export const StudentApplicationsHistoryView: React.FC<
         description:
           err instanceof Error
             ? err.message
-            : 'Unable to request cancellation.',
+            : 'Unable to cancel selected dates.',
       });
     } finally {
       setCancelling(false);
@@ -1087,16 +1161,25 @@ export const StudentApplicationsHistoryView: React.FC<
           >
             View
           </Button>
-          {isDateRangeCancellable(row.status, row.from_date) && (
+          {(row.dates ?? []).some((d) =>
+            isDateCancellableForStudent(d.status, d.requested_date, d.settlement_status)
+          ) && (
             <Button
               variant="reject"
               size="sm"
               onClick={() => {
+                setSelectedCancelDateIds(
+                  (row.dates ?? [])
+                    .filter((d) =>
+                      isDateCancellableForStudent(d.status, d.requested_date, d.settlement_status)
+                    )
+                    .map((d) => d.id)
+                );
                 setCancelReason('');
                 setCancelTarget(row);
               }}
             >
-              Cancel
+              Cancel Future Dates
             </Button>
           )}
         </div>
@@ -1106,8 +1189,8 @@ export const StudentApplicationsHistoryView: React.FC<
 
   return (
     <div className="space-y-6">
-      {/* Reduction History KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+      {/* Reduction History & Credit Lifecycle Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3.5">
         <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
           <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
             Dates Requested
@@ -1118,42 +1201,96 @@ export const StudentApplicationsHistoryView: React.FC<
         </div>
         <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
           <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
-            Approved
-          </p>
-          <p className="mt-1 font-editorial text-2xl text-[#245235] tabular-nums">
-            {metrics.approvedCount}
-          </p>
-        </div>
-        <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
-          <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
-            Pending
+            Pending Approval
           </p>
           <p className="mt-1 font-editorial text-2xl text-[#8A6727] tabular-nums">
-            {metrics.pendingCount}
+            {formatINR(creditLifecycle?.pending_approval_paise ?? 0)}
           </p>
         </div>
         <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
           <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
-            Rejected
+            Provisional Credits
+          </p>
+          <p className="mt-1 font-editorial text-2xl text-[#245235] tabular-nums">
+            {formatINR(creditLifecycle?.approved_provisional_paise ?? metrics.creditsPaise)}
+          </p>
+        </div>
+        <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
+          <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
+            Attendance Review
           </p>
           <p className="mt-1 font-editorial text-2xl text-[#9E342D] tabular-nums">
-            {metrics.rejectedCount}
+            {formatINR(creditLifecycle?.under_attendance_review_paise ?? 0)}
+          </p>
+        </div>
+        <div className="rounded-xl bg-white border border-[#142238]/10 p-4">
+          <p className="text-[11px] uppercase tracking-[0.08em] text-[#5F6B78] font-medium">
+            Cancelled / Reversed
+          </p>
+          <p className="mt-1 font-editorial text-2xl text-[#5F6B78] tabular-nums">
+            {formatINR(creditLifecycle?.cancelled_or_disqualified_paise ?? 0)}
           </p>
         </div>
         <div className="col-span-2 lg:col-span-1 rounded-xl bg-[#142238] text-white p-4">
           <p className="text-[11px] uppercase tracking-[0.08em] text-[#9DBBA5] font-medium">
-            Credits Earned
+            Finalized Applied
           </p>
           <p className="mt-1 font-editorial text-2xl text-white tabular-nums">
-            {formatINR(metrics.creditsPaise)}
+            {formatINR(creditLifecycle?.finalized_applied_paise ?? 0)}
           </p>
           <p className="text-[11px] text-white/65 truncate mt-0.5">
             {metrics.allocMonths.length > 0
               ? metrics.allocMonths.join(', ')
-              : 'Pending approval'}
+              : 'Settled after month-end'}
           </p>
         </div>
       </div>
+
+      {/* Attendance Conflicts Flagged on Reduction Dates */}
+      {attendanceConflicts.length > 0 && (
+        <div className="rounded-2xl bg-[#FFFDF9] border border-[#C8AD7F]/60 p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#142238] inline-flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#8A6727]" />
+              Attendance Verification Notices ({attendanceConflicts.length})
+            </h3>
+          </div>
+          <div className="divide-y divide-[#142238]/8">
+            {attendanceConflicts.map((c) => (
+              <div
+                key={c.id}
+                className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-[#142238] tabular-nums">
+                    {formatShortDate(c.attendance_date)}
+                  </span>
+                  <span className="text-[#5F6B78] ml-2">
+                    {c.meal_punch_count} attendance punch(es) detected · Credit at stake:{' '}
+                    {formatINR(c.provisional_credit_paise)} (Zero extra penalty)
+                  </span>
+                </div>
+                <StatusBadge
+                  tone={
+                    c.status === 'dismissed'
+                      ? 'approved'
+                      : c.status === 'confirmed_disqualified'
+                      ? 'rejected'
+                      : 'pending'
+                  }
+                  label={
+                    c.status === 'dismissed'
+                      ? 'Dismissed (Eligible)'
+                      : c.status === 'confirmed_disqualified'
+                      ? 'Cancelled (Attendance Confirmed)'
+                      : 'Under Admin Review'
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Notifications Feed */}
       {notifications.length > 0 && (
@@ -1259,17 +1396,30 @@ export const StudentApplicationsHistoryView: React.FC<
                   >
                     Inspect Dates
                   </Button>
-                  {isDateRangeCancellable(row.status, row.from_date) && (
+                  {(row.dates ?? []).some((d) =>
+                    isDateCancellableForStudent(d.status, d.requested_date, d.settlement_status)
+                  ) && (
                     <Button
                       variant="reject"
                       size="sm"
                       fullWidth
                       onClick={() => {
+                        setSelectedCancelDateIds(
+                          (row.dates ?? [])
+                            .filter((d) =>
+                              isDateCancellableForStudent(
+                                d.status,
+                                d.requested_date,
+                                d.settlement_status
+                              )
+                            )
+                            .map((d) => d.id)
+                        );
                         setCancelReason('');
                         setCancelTarget(row);
                       }}
                     >
-                      Cancel
+                      Cancel Future
                     </Button>
                   )}
                 </div>
@@ -1324,10 +1474,13 @@ export const StudentApplicationsHistoryView: React.FC<
         </div>
       )}
 
-      {/* Batch Detail Modal showing Individual Date Status & Credit Breakdown */}
+      {/* Batch Detail Modal showing Individual Date Status, Selective Future Cancel & History */}
       <Modal
         open={Boolean(selectedBatch)}
-        onClose={() => setSelectedBatch(null)}
+        onClose={() => {
+          setSelectedBatch(null);
+          setSelectedCancelDateIds([]);
+        }}
         title={selectedBatch?.request_code ?? 'Request Details'}
         subtitle={
           selectedBatch
@@ -1339,7 +1492,7 @@ export const StudentApplicationsHistoryView: React.FC<
       >
         {selectedBatch && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-[#5F6B78]">Overall Status</span>
               <StatusBadge
                 tone={batchStatusBadge(selectedBatch.status).tone}
@@ -1358,69 +1511,166 @@ export const StudentApplicationsHistoryView: React.FC<
               <table className="w-full text-xs">
                 <thead className="bg-[#F7F7F3] text-[#5F6B78]">
                   <tr>
+                    <th className="text-left px-3 py-2 font-medium w-8">Sel</th>
                     <th className="text-left px-3 py-2 font-medium">Date</th>
-                    <th className="text-left px-3 py-2 font-medium">Status</th>
+                    <th className="text-left px-3 py-2 font-medium">Lifecycle</th>
                     <th className="text-right px-3 py-2 font-medium">Credit</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#142238]/8">
-                  {(selectedBatch.dates ?? []).map((d) => (
-                    <tr key={d.id}>
-                      <td className="px-3 py-2 font-medium text-[#142238] tabular-nums">
-                        {formatShortDate(d.requested_date)}
-                      </td>
-                      <td className="px-3 py-2">
-                        <StatusBadge
-                          tone={
-                            d.status === 'approved'
-                              ? 'approved'
-                              : d.status === 'rejected'
-                              ? 'rejected'
-                              : d.status === 'cancelled'
-                              ? 'posted'
-                              : 'pending'
-                          }
-                          label={d.status}
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums font-medium">
-                        {d.status === 'approved'
-                          ? formatINR(
-                              d.daily_rate_snapshot_paise ??
-                                getDailyRateForDate(d.requested_date)
-                            )
-                          : d.status === 'rejected'
-                          ? '₹0'
-                          : '—'}
-                      </td>
-                    </tr>
-                  ))}
+                  {(selectedBatch.dates ?? []).map((d) => {
+                    const canCancelDate = isDateCancellableForStudent(
+                      d.status,
+                      d.requested_date,
+                      d.settlement_status
+                    );
+                    const checked = selectedCancelDateIds.includes(d.id);
+                    return (
+                      <tr key={d.id}>
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            disabled={!canCancelDate}
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedCancelDateIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, d.id]
+                                  : prev.filter((id) => id !== d.id)
+                              );
+                            }}
+                            aria-label={`Select ${d.requested_date} to cancel`}
+                          />
+                        </td>
+                        <td className="px-3 py-2 font-medium text-[#142238] tabular-nums">
+                          {formatShortDate(d.requested_date)}
+                        </td>
+                        <td className="px-3 py-2">
+                          <StatusBadge
+                            tone={
+                              d.settlement_status === 'under_attendance_review' ||
+                              d.settlement_status === 'held_conflict' ||
+                              d.settlement_status === 'disqualified' ||
+                              d.status === 'rejected'
+                                ? 'rejected'
+                                : d.status === 'approved'
+                                ? 'approved'
+                                : d.status === 'cancelled'
+                                ? 'posted'
+                                : 'pending'
+                            }
+                            label={
+                              d.settlement_status
+                                ? `${d.status} · ${d.settlement_status.replace(/_/g, ' ')}`
+                                : d.status
+                            }
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums font-medium">
+                          {d.status === 'approved' &&
+                          d.settlement_status !== 'disqualified'
+                            ? formatINR(
+                                d.daily_rate_snapshot_paise ??
+                                  getDailyRateForDate(d.requested_date)
+                              )
+                            : d.status === 'rejected' ||
+                              d.status === 'cancelled' ||
+                              d.settlement_status === 'disqualified'
+                            ? '₹0'
+                            : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
+            {selectedBatch.dates?.some((d) =>
+              isDateCancellableForStudent(d.status, d.requested_date, d.settlement_status)
+            ) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3">
+                <p className="text-[11px] text-[#5F6B78]">
+                  Future dates (pending or approved) can be self-cancelled without
+                  admin approval.
+                </p>
+                <Button
+                  variant="reject"
+                  size="sm"
+                  onClick={() => {
+                    const fallbackIds =
+                      selectedCancelDateIds.length > 0
+                        ? selectedCancelDateIds
+                        : (selectedBatch.dates ?? [])
+                            .filter((d) =>
+                              isDateCancellableForStudent(
+                                d.status,
+                                d.requested_date,
+                                d.settlement_status
+                              )
+                            )
+                            .map((d) => d.id);
+                    setSelectedCancelDateIds(fallbackIds);
+                    setCancelTarget(selectedBatch);
+                  }}
+                >
+                  {selectedCancelDateIds.length > 0
+                    ? `Cancel ${selectedCancelDateIds.length} Selected`
+                    : 'Cancel All Remaining Future'}
+                </Button>
+              </div>
+            )}
+
+            {modificationHistory.filter((h) => h.batch_id === selectedBatch.id).length >
+              0 && (
+              <div className="rounded-xl border border-[#142238]/10 p-3 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5F6B78]">
+                  Modification &amp; Audit History
+                </p>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto text-xs">
+                  {modificationHistory
+                    .filter((h) => h.batch_id === selectedBatch.id)
+                    .map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-start justify-between gap-2 border-b border-[#142238]/5 pb-1 last:border-0"
+                      >
+                        <div>
+                          <span className="font-medium text-[#142238] capitalize">
+                            {h.action_type.replace(/_/g, ' ')}
+                          </span>
+                          {h.reason && (
+                            <p className="text-[11px] text-[#5F6B78]">{h.reason}</p>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-[#5F6B78] tabular-nums shrink-0">
+                          {formatShortDate(h.created_at)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center gap-2 text-[11px] text-[#5F6B78]">
               <Info className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Approved dates credit their configured daily rate (currently{' '}
-                {formatINR(activeDailyRatePaise)}/day) to the following calendar
-                month&apos;s food wallet.
+                Approved dates remain provisional until month-end settlement ({formatINR(activeDailyRatePaise)}/day),
+                then apply to the following month&apos;s food wallet up to the monthly wallet cap.
               </span>
             </div>
           </div>
         )}
       </Modal>
 
-      {/* Request Cancellation Confirmation Modal */}
+      {/* Direct Future-Date Cancellation Confirmation Modal */}
       <Modal
         open={Boolean(cancelTarget)}
         onClose={() => !cancelling && setCancelTarget(null)}
-        title="Request Reduction Cancellation"
+        title="Cancel Future Reduction Dates"
         subtitle={
           cancelTarget
-            ? `${cancelTarget.request_code} · ${formatShortDate(
-                cancelTarget.from_date
-              )} – ${formatShortDate(cancelTarget.to_date)}`
+            ? `${cancelTarget.request_code} · ${selectedCancelDateIds.length} future date(s) selected`
             : undefined
         }
         footer={
@@ -1431,7 +1681,7 @@ export const StudentApplicationsHistoryView: React.FC<
                 disabled={cancelling}
                 onClick={() => setCancelTarget(null)}
               >
-                Keep Request
+                Keep Dates
               </Button>
               <Button
                 variant="reject"
@@ -1439,7 +1689,7 @@ export const StudentApplicationsHistoryView: React.FC<
                 onClick={handleConfirmCancellation}
                 leftIcon={<Ban className="w-4 h-4" />}
               >
-                Submit Cancellation Request
+                Confirm Cancellation
               </Button>
             </>
           )
@@ -1447,13 +1697,13 @@ export const StudentApplicationsHistoryView: React.FC<
       >
         <div className="space-y-3">
           <p className="text-xs text-[#5F6B78] leading-relaxed">
-            Cancellation requires Mess Committee approval and is allowed only
-            while all dates remain in the future.
+            Future pending and approved dates are cancelled immediately with full
+            modification history preserved. Past dates cannot be altered here.
           </p>
           <Textarea
             label="Cancellation Reason (Optional)"
             rows={2}
-            placeholder="e.g., Travel plans changed"
+            placeholder="e.g., Returning to hostel early"
             value={cancelReason}
             onChange={(e) => setCancelReason(e.target.value)}
           />

@@ -20,6 +20,7 @@ import {
   type TableColumn,
 } from '../design-system';
 import {
+  REDUCTION_CREDIT_PER_DAY_PAISE,
   calculateRepresentativeBenefitPaise,
   formatBillingMonth,
   formatINR,
@@ -31,8 +32,12 @@ import {
 import {
   applyMessFeeConfigurationAdmin,
   fetchFeeConfigurations,
+  previewMessFeeImpactAdmin,
 } from '../services/repAndFeeService';
-import type { MessFeeConfigurationRecord } from '../types/portal';
+import type {
+  FeeImpactPreviewPayload,
+  MessFeeConfigurationRecord,
+} from '../types/portal';
 
 function getNextMonthInputDefault(currentBillingMonth: string): string {
   const [y, m] = currentBillingMonth.split('-').map(Number);
@@ -71,6 +76,9 @@ export const AdminFeeSettingsView: React.FC<AdminFeeSettingsViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [impactPreview, setImpactPreview] =
+    useState<FeeImpactPreviewPayload | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const loadConfigs = useCallback(async () => {
@@ -137,7 +145,7 @@ export const AdminFeeSettingsView: React.FC<AdminFeeSettingsViewProps> = ({
   const existingMealPaise =
     existingBaseConfig?.monthly_meal_allocation_paise ?? 300_000;
   const existingDailyPaise =
-    existingBaseConfig?.daily_meal_price_paise ?? 10_000;
+    existingBaseConfig?.daily_meal_price_paise ?? REDUCTION_CREDIT_PER_DAY_PAISE;
   const existingTotalPaise = existingFixedPaise + existingMealPaise;
 
   const fixedDiffPaise = parsedFixedPaise - existingFixedPaise;
@@ -145,7 +153,7 @@ export const AdminFeeSettingsView: React.FC<AdminFeeSettingsViewProps> = ({
   const dailyDiffPaise = parsedDailyPaise - existingDailyPaise;
   const totalDiffPaise = computedTotalPaise - existingTotalPaise;
 
-  const handleOpenConfirm = (e: React.FormEvent) => {
+  const handleOpenConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -184,6 +192,22 @@ export const AdminFeeSettingsView: React.FC<AdminFeeSettingsViewProps> = ({
     }
 
     setConfirmOpen(true);
+    setLoadingPreview(true);
+    try {
+      const preview = await previewMessFeeImpactAdmin({
+        fixedChargePaise: parsedFixedPaise,
+        monthlyMealAllocationPaise: parsedMealPaise,
+        dailyMealPricePaise: parsedDailyPaise,
+        applyMode,
+        effectiveFromMonth:
+          applyMode === 'future_month' ? `${effectiveMonthInput}-01` : undefined,
+      });
+      setImpactPreview(preview);
+    } catch {
+      setImpactPreview(null);
+    } finally {
+      setLoadingPreview(false);
+    }
   };
 
   const handleConfirmSchedule = async () => {
@@ -739,6 +763,51 @@ export const AdminFeeSettingsView: React.FC<AdminFeeSettingsViewProps> = ({
               </tbody>
             </table>
           </div>
+
+          {loadingPreview ? (
+            <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3 text-[#5F6B78]">
+              Calculating student &amp; ledger impact preview…
+            </div>
+          ) : (
+            impactPreview && (
+              <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3.5 space-y-2">
+                <p className="font-semibold text-[#142238]">
+                  Live Account Impact Preview ({formatBillingMonth(impactPreview.effective_month)})
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 tabular-nums">
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">Fully Paid</span>
+                    <strong className="text-[#142238]">{impactPreview.impacted_accounts.fully_paid_students}</strong>
+                  </div>
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">Partially Paid</span>
+                    <strong className="text-[#142238]">{impactPreview.impacted_accounts.partially_paid_students}</strong>
+                  </div>
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">Unpaid</span>
+                    <strong className="text-[#142238]">{impactPreview.impacted_accounts.unpaid_students}</strong>
+                  </div>
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">Pending Verification</span>
+                    <strong className="text-[#8A6727]">{impactPreview.impacted_accounts.pending_verification_students}</strong>
+                  </div>
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">Active Reps (10×)</span>
+                    <strong className="text-[#245235]">{impactPreview.impacted_accounts.active_representatives}</strong>
+                  </div>
+                  <div className="bg-white rounded-lg p-2 border border-[#142238]/8">
+                    <span className="text-[10px] text-[#5F6B78] block">With Reductions</span>
+                    <strong className="text-[#245235]">{impactPreview.impacted_accounts.students_with_reductions}</strong>
+                  </div>
+                </div>
+                {impactPreview.impacted_accounts.potential_overpayment_cases > 0 && (
+                  <p className="text-[11px] text-[#9E342D] font-medium">
+                    Note: {impactPreview.impacted_accounts.potential_overpayment_cases} already-paid account(s) paid more than the proposed tariff. Verified payment receipts stay preserved; issue refunds or adjustments separately if required.
+                  </p>
+                )}
+              </div>
+            )
+          )}
 
           <p className="text-[#5F6B78] leading-relaxed">
             {applyMode === 'current_month'

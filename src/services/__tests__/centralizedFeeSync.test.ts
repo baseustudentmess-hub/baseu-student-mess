@@ -166,7 +166,8 @@ describe('Centralized Mess Fee Synchronization', () => {
 
     expect(summary.fixedChargesPaise).toBe(180_000);
     expect(summary.representativeBenefitsPaise).toBe(120_000); // 10 × ₹120 = ₹1,200
-    expect(summary.totalAvailableWalletPaise).toBe(480_000); // ₹3,200 + ₹400 + ₹1,200
+    expect(summary.totalAvailableWalletPaise).toBe(320_000); // Capped food wallet entitlement
+    expect(summary.netFoodWalletChargePaise).toBe(160_000); // ₹3,200 - (₹400 + ₹1,200)
     expect(summary.potentialNextCycleCreditPaise).toBe(36_000); // 3 × ₹120 = ₹360
   });
 });

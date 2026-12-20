@@ -7,6 +7,8 @@ import type {
   AdminReductionBatchView,
   AdminReductionRequestView,
   BillingCycleRecord,
+  KitchenPlanningSummary,
+  MonthlyAccountAdjustmentRecord,
   MonthlyAccountRecord,
   MonthlyStatementPayload,
   NotificationLogRecord,
@@ -18,10 +20,15 @@ import type {
   PaymentRefundRecord,
   PortalSettingsRecord,
   ProfileRecord,
+  ReductionAnalyticsPayload,
+  ReductionAttendanceConflictRecord,
   ReductionBlockedDateRecord,
+  ReductionModificationHistoryRecord,
   ReductionRequestBatchRecord,
   ReductionRequestRecord,
+  ReductionSettlementRunRecord,
   RefundStatus,
+  ScheduledJobRunRecord,
 } from '../types/portal';
 
 export interface AdminDashboardPayload {
@@ -40,6 +47,11 @@ export interface AdminDashboardPayload {
   portalSettings: PortalSettingsRecord | null;
   verifiedPaymentsTotalPaise: number;
   auditLogs: AdminAuditLogRecord[];
+  attendanceConflicts: ReductionAttendanceConflictRecord[];
+  modificationHistory: ReductionModificationHistoryRecord[];
+  settlementRuns: ReductionSettlementRunRecord[];
+  scheduledJobRuns: ScheduledJobRunRecord[];
+  accountAdjustments: MonthlyAccountAdjustmentRecord[];
 }
 
 export function normalizeAdminError(err: unknown): string {
@@ -92,6 +104,11 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     correctionsRes,
     refundsRes,
     notifLogsRes,
+    conflictsRes,
+    modHistRes,
+    settlementRunsRes,
+    jobRunsRes,
+    acctAdjRes,
   ] = await Promise.all([
     supabase
       .from('profiles')
@@ -195,6 +212,39 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       .select('*')
       .order('created_at', { ascending: false })
       .limit(250),
+    supabase
+      .from('reduction_attendance_conflicts')
+      .select(
+        `
+          *,
+          student:profiles!reduction_attendance_conflicts_student_id_fkey(
+            id,
+            full_name,
+            student_roll_no,
+            batch_id
+          )
+        `
+      )
+      .order('attendance_date', { ascending: false }),
+    supabase
+      .from('reduction_modification_history')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(250),
+    supabase
+      .from('reduction_settlement_runs')
+      .select('*')
+      .order('settlement_month', { ascending: false }),
+    supabase
+      .from('scheduled_job_runs')
+      .select('*')
+      .order('started_at', { ascending: false })
+      .limit(60),
+    supabase
+      .from('monthly_account_adjustments')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200),
   ]);
 
   if (studentsRes.error) throw new Error('Failed to load resident directory.');
@@ -232,8 +282,13 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
   }));
 
   const verifiedPaymentsTotalPaise = payments
-    .filter((p) => p.payment_status === 'verified')
-    .reduce((sum, p) => sum + (p.amount_paise ?? 0), 0);
+    .filter((p) => ['verified', 'partially_refunded'].includes(p.payment_status))
+    .reduce(
+      (sum, p) =>
+        sum +
+        Math.max(0, (p.effective_amount_paise ?? p.amount_paise ?? 0) - (p.refunded_paise ?? 0)),
+      0
+    );
 
   return {
     students: (studentsRes.data ?? []) as ProfileRecord[],
@@ -259,6 +314,21 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     portalSettings: (settingsRes.data as PortalSettingsRecord | null) ?? null,
     verifiedPaymentsTotalPaise,
     auditLogs: (logsRes.data ?? []) as AdminAuditLogRecord[],
+    attendanceConflicts: (
+      conflictsRes.error ? [] : conflictsRes.data ?? []
+    ) as ReductionAttendanceConflictRecord[],
+    modificationHistory: (
+      modHistRes.error ? [] : modHistRes.data ?? []
+    ) as ReductionModificationHistoryRecord[],
+    settlementRuns: (
+      settlementRunsRes.error ? [] : settlementRunsRes.data ?? []
+    ) as ReductionSettlementRunRecord[],
+    scheduledJobRuns: (
+      jobRunsRes.error ? [] : jobRunsRes.data ?? []
+    ) as ScheduledJobRunRecord[],
+    accountAdjustments: (
+      acctAdjRes.error ? [] : acctAdjRes.data ?? []
+    ) as MonthlyAccountAdjustmentRecord[],
   };
 }
 
@@ -719,4 +789,195 @@ export async function onboardStudentAdmin(params: {
     universityEmail: string;
     studentRollNo: string;
   };
+}
+
+export async function bulkReviewReductionBatchesAdmin(params: {
+  batchIds: string[];
+  decision: 'approved' | 'rejected';
+  rejectionReason?: string;
+  adminNote?: string;
+}): Promise<{
+  decision: string;
+  succeeded_count: number;
+  failed_count: number;
+  succeeded_ids: string[];
+  failed: Array<{ batch_id: string; error: string }>;
+  total_days: number;
+  estimated_credit_paise: number;
+}> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc(
+    'admin_bulk_review_reduction_batches',
+    {
+      p_batch_ids: params.batchIds,
+      p_decision: params.decision,
+      p_rejection_reason:
+        params.decision === 'rejected'
+          ? (params.rejectionReason ?? '').trim()
+          : null,
+      p_admin_note: params.adminNote?.trim() || null,
+    }
+  );
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as {
+    decision: string;
+    succeeded_count: number;
+    failed_count: number;
+    succeeded_ids: string[];
+    failed: Array<{ batch_id: string; error: string }>;
+    total_days: number;
+    estimated_credit_paise: number;
+  };
+}
+
+export async function cancelReductionDatesAdmin(params: {
+  requestIds: string[];
+  reason: string;
+}): Promise<{ cancelled_count: number; cancelled_dates: string[] }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_cancel_reduction_dates', {
+    p_request_ids: params.requestIds,
+    p_reason: params.reason.trim(),
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as { cancelled_count: number; cancelled_dates: string[] };
+}
+
+export async function resolveAttendanceConflictAdmin(params: {
+  conflictId: string;
+  action: 'confirm_disqualify' | 'dismiss' | 'request_verification';
+  note?: string;
+}): Promise<{ disqualified: boolean }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc(
+    'admin_resolve_attendance_conflict',
+    {
+      p_conflict_id: params.conflictId,
+      p_action: params.action,
+      p_note: params.note?.trim() || null,
+    }
+  );
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as { disqualified: boolean };
+}
+
+export async function settleMonthReductionsAdmin(params: {
+  settlementMonth?: string;
+  triggerSource?: 'admin_manual' | 'recovery_retry';
+  settleResolvedHolds?: boolean;
+}): Promise<{
+  already_settled: boolean;
+  settlement_month: string;
+  credit_destination_month: string;
+  eligible_students_count?: number;
+  finalized_dates_count?: number;
+  held_conflict_dates_count?: number;
+  gross_credits_paise?: number;
+  capped_applied_credits_paise?: number;
+  forfeited_excess_paise?: number;
+}> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_settle_month_reductions', {
+    p_settlement_month: params.settlementMonth ?? null,
+    p_trigger_source: params.triggerSource ?? 'admin_manual',
+    p_settle_resolved_holds: params.settleResolvedHolds ?? false,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as {
+    already_settled: boolean;
+    settlement_month: string;
+    credit_destination_month: string;
+    eligible_students_count?: number;
+    finalized_dates_count?: number;
+    held_conflict_dates_count?: number;
+    gross_credits_paise?: number;
+    capped_applied_credits_paise?: number;
+    forfeited_excess_paise?: number;
+  };
+}
+
+export async function runMonthlyCronPipelineAdmin(params?: {
+  referenceTs?: string;
+  enforceFirstDay?: boolean;
+}): Promise<{ status: string; skipped?: boolean; reason?: string; error?: string }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('run_monthly_cron_pipeline', {
+    p_reference_ts: params?.referenceTs ?? new Date().toISOString(),
+    p_trigger_source: 'recovery_retry',
+    p_enforce_first_day: params?.enforceFirstDay ?? false,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as { status: string; skipped?: boolean; reason?: string; error?: string };
+}
+
+export async function adjustMonthlyAccountAdmin(params: {
+  monthlyAccountId: string;
+  component: 'fixed_charge' | 'food_wallet';
+  adjustmentType: 'credit' | 'debit' | 'reversal' | 'post_close_correction' | 'conflict_resolution';
+  amountPaise: number;
+  reason: string;
+  evidenceNote?: string;
+}): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.rpc('admin_adjust_monthly_account', {
+    p_monthly_account_id: params.monthlyAccountId,
+    p_component: params.component,
+    p_adjustment_type: params.adjustmentType,
+    p_amount_paise: Math.round(params.amountPaise),
+    p_reason: params.reason.trim(),
+    p_evidence_note: params.evidenceNote?.trim() || null,
+  });
+  if (error) throw new Error(normalizeAdminError(error));
+}
+
+export async function closeBillingMonthAdmin(params: {
+  billingMonth: string;
+  closingNote?: string;
+}): Promise<BillingCycleRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_close_billing_month', {
+    p_billing_month: params.billingMonth,
+    p_closing_note: params.closingNote?.trim() || null,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as BillingCycleRecord;
+}
+
+export async function reopenBillingMonthAdmin(params: {
+  billingMonth: string;
+  reason: string;
+}): Promise<BillingCycleRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_reopen_billing_month', {
+    p_billing_month: params.billingMonth,
+    p_reason: params.reason.trim(),
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as BillingCycleRecord;
+}
+
+export async function fetchKitchenPlanningAdmin(params?: {
+  targetDate?: string;
+  daysAhead?: number;
+}): Promise<KitchenPlanningSummary> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('get_kitchen_planning_summary', {
+    p_target_date: params?.targetDate ?? null,
+    p_days_ahead: params?.daysAhead ?? 14,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as KitchenPlanningSummary;
+}
+
+export async function fetchReductionAnalyticsAdmin(params?: {
+  fromDate?: string;
+  toDate?: string;
+}): Promise<ReductionAnalyticsPayload> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('get_reduction_analytics', {
+    p_from_date: params?.fromDate ?? null,
+    p_to_date: params?.toDate ?? null,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as ReductionAnalyticsPayload;
 }

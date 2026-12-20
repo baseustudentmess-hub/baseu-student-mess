@@ -53,10 +53,12 @@ import { fetchFeeConfigurations } from '../services/repAndFeeService';
 import { Fingerprint, ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import { AdminAddonManagementView } from '../components/AdminAddonManagementView';
 import { AdminAttendanceView } from '../components/AdminAttendanceView';
+import { AdminBillingClosingView } from '../components/AdminBillingClosingView';
 import {
   fetchAdminAddonPortalData,
   type AdminAddonPortalData,
 } from '../services/addonService';
+import { fetchPaymentCollectionMetadata } from '../services/paymentCollectionService';
 import { AdminFeeSettingsView } from '../components/AdminFeeSettingsView';
 import { AdminFinanceView } from '../components/AdminFinanceView';
 import { AdminMenuManagementView } from '../components/AdminMenuManagementView';
@@ -68,6 +70,7 @@ import type {
   AdminNavTab,
   AdminReductionRequestView,
   AuthSession,
+  BatchRecord,
   MessFeeConfigurationRecord,
   PaymentReceiptRecord,
   ReductionStatus,
@@ -93,6 +96,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [feeConfigurations, setFeeConfigurations] = useState<
     MessFeeConfigurationRecord[]
   >([]);
+  const [batchesList, setBatchesList] = useState<BatchRecord[]>([]);
   const [adminAddonData, setAdminAddonData] =
     useState<AdminAddonPortalData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -121,14 +125,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const [data, feeCfgs, addonRes] = await Promise.all([
+      const [data, feeCfgs, addonRes, collectionMeta] = await Promise.all([
         fetchAdminDashboardData(),
         fetchFeeConfigurations().catch(() => []),
         fetchAdminAddonPortalData().catch(() => null),
+        fetchPaymentCollectionMetadata().catch(() => null),
       ]);
       setPayload(data);
       setFeeConfigurations(feeCfgs);
       setAdminAddonData(addonRes);
+      if (collectionMeta?.batches) setBatchesList(collectionMeta.batches);
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : 'Failed to load admin operations.'
@@ -168,7 +174,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const reductionBatches = payload?.reductionBatches ?? [];
   const blockedDates = payload?.blockedDates ?? [];
   const auditLogs = payload?.auditLogs ?? [];
-  const currentMonthAccounts = payload?.currentMonthAccounts ?? [];
   const allMonthlyAccounts = payload?.allMonthlyAccounts ?? [];
   const payments = payload?.payments ?? [];
   const receipts = payload?.receipts ?? [];
@@ -180,8 +185,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const rejected = requests.filter((r) => r.status === 'rejected').length;
     const upiPending = payments.filter(
       (p) =>
-        p.payment_method === 'upi_qr' &&
-        p.payment_status === 'pending_verification'
+        ['upi_qr', 'dynamic_upi_qr', 'bank_qr', 'rep_qr', 'cc_qr'].includes(
+          p.payment_method
+        ) && p.payment_status === 'pending_verification'
     ).length;
     const activeStudents = students.filter(
       (s) => s.account_status === 'active'
@@ -791,6 +797,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     legacyRequests={requests}
                     blockedDates={blockedDates}
                     feeConfigurations={feeConfigurations}
+                    students={students}
+                    batchList={batchesList}
+                    attendanceConflicts={payload?.attendanceConflicts ?? []}
+                    modificationHistory={payload?.modificationHistory ?? []}
+                    settlementRuns={payload?.settlementRuns ?? []}
                     onRefresh={loadAdminData}
                   />
                 </motion.div>
@@ -908,59 +919,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   }}
                   className="space-y-6"
                 >
-                  <div className="rounded-2xl bg-white border border-[#142238]/10 p-6">
-                    <h2 className="text-base font-semibold text-[#142238]">
-                      {currentCycleLabel} — Monthly Accounts Initialized (
-                      {currentMonthAccounts.length})
-                    </h2>
-                    <p className="text-xs text-[#5F6B78] mt-1">
-                      Each account reflects its effective monthly fee
-                      configuration, approved next-month reduction credits, and
-                      Mess Representative food wallet benefits.
-                    </p>
-                    <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div className="p-4 rounded-xl bg-[#F7F7F3] border border-[#142238]/8">
-                        <p className="text-xs text-[#5F6B78]">
-                          Total Fixed Charges
-                        </p>
-                        <p className="mt-1 font-editorial text-2xl text-[#142238] tabular-nums">
-                          {formatINR(
-                            currentMonthAccounts.reduce(
-                              (sum, a) => sum + a.fixed_charge_paise,
-                              0
-                            )
-                          )}
-                        </p>
-                      </div>
-                      <div className="p-4 rounded-xl bg-[#F7F7F3] border border-[#142238]/8">
-                        <p className="text-xs text-[#5F6B78]">
-                          Total Base Wallets
-                        </p>
-                        <p className="mt-1 font-editorial text-2xl text-[#142238] tabular-nums">
-                          {formatINR(
-                            currentMonthAccounts.reduce(
-                              (sum, a) => sum + a.base_food_wallet_paise,
-                              0
-                            )
-                          )}
-                        </p>
-                      </div>
-                      <div className="p-4 rounded-xl bg-[#EEF4EF] border border-[#9DBBA5]/50">
-                        <p className="text-xs text-[#245235]">
-                          Reduction Credits Applied
-                        </p>
-                        <p className="mt-1 font-editorial text-2xl text-[#245235] tabular-nums">
-                          +
-                          {formatINR(
-                            currentMonthAccounts.reduce(
-                              (sum, a) => sum + a.reduction_credit_paise,
-                              0
-                            )
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+                  <AdminBillingClosingView
+                    allMonthlyAccounts={allMonthlyAccounts}
+                    billingCycles={payload?.billingCycles ?? []}
+                    payments={payments}
+                    attendanceConflicts={payload?.attendanceConflicts ?? []}
+                    scheduledJobRuns={payload?.scheduledJobRuns ?? []}
+                    accountAdjustments={payload?.accountAdjustments ?? []}
+                    onRefresh={loadAdminData}
+                  />
                 </motion.div>
               )}
 

@@ -93,49 +93,55 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   PERFORM public.admin_verify_upi_payment(v_pay.id, 'verified'::text, NULL);
 
-  -- 5 & 12. Partial reduction batch for Student A (2027-05-10..2027-05-12 = ₹300 -> June food wallet)
+  -- 5 & 12. Partial reduction batch for Student A (2027-05-10..2027-05-12 = ₹300 provisional -> attendance conflict held & resolved -> ₹200 settled into June wallet)
   PERFORM set_config('request.jwt.claim.sub', v_student_a::text, true);
   v_batch_res := public.submit_date_range_reduction_request('2027-05-10'::date, '2027-05-12'::date, 'Family visit'::text, '2026.1'::text, TRUE);
   v_batch_id := (v_batch_res->'batch'->>'id')::uuid;
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   PERFORM public.admin_review_reduction_batch(v_batch_id, 'approved'::text, NULL, NULL);
 
-  SELECT * INTO v_acct_m2 FROM public.monthly_accounts WHERE student_id = v_student_a AND billing_month = v_m2;
-  IF v_acct_m2.reduction_credit_paise < 30000 THEN
-    RAISE EXCEPTION 'PARTIAL REDUCTION FAILURE: Expected ₹300 in next month food wallet!';
-  END IF;
-
-  -- 13 & 14. Student A consumes a meal on 2027-05-11 -> ₹100 reversed; duplicate punch does NOT double-reverse
+  -- 13 & 14. Student A consumes a meal on 2027-05-11 -> conflict flagged (zero auto deduction until admin confirms); duplicate punch does NOT create a duplicate conflict
   RESET ROLE;
   v_att_res1 := public.reconcile_attendance_log_entry('TEST-K21-01', (SELECT student_roll_no FROM public.profiles WHERE id = v_student_a), '2027-05-11T08:30:00+05:30'::timestamptz);
-  v_att_res2 := public.reconcile_attendance_log_entry('TEST-K21-01', (SELECT student_roll_no FROM public.profiles WHERE id = v_student_a), '2027-05-11T08:30:00+05:30'::timestamptz);
-  IF NOT (v_att_res1->>'conflict_adjusted')::boolean OR (v_att_res2->>'conflict_adjusted')::boolean THEN
-    RAISE EXCEPTION 'ATTENDANCE IDEMPOTENCY FAILURE: Duplicate punch adjusted twice or first punch ignored!';
+  v_att_res2 := public.reconcile_attendance_log_entry('TEST-K21-01', (SELECT student_roll_no FROM public.profiles WHERE id = v_student_a), '2027-05-11T13:30:00+05:30'::timestamptz);
+  IF NOT (v_att_res1->>'conflict_flagged')::boolean OR (v_att_res1->>'conflict_adjusted')::boolean THEN
+    RAISE EXCEPTION 'ATTENDANCE CONFLICT FAILURE: Expected conflict_flagged=true and auto-adjust=false!';
   END IF;
+
+  PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
+  SET LOCAL ROLE authenticated;
+
+  -- Admin confirms conflict on 2027-05-11 and runs month-end settlement for May 2027
+  PERFORM public.admin_resolve_attendance_conflict(
+    (SELECT id FROM public.reduction_attendance_conflicts WHERE student_id = v_student_a AND attendance_date = '2027-05-11'::date),
+    'confirm_disqualify'::text,
+    'Confirmed dining attendance'::text
+  );
 
   SELECT COUNT(*) INTO v_adj_count FROM public.reduction_attendance_adjustments WHERE student_id = v_student_a AND attendance_date = '2027-05-11'::date;
   IF v_adj_count <> 1 THEN
     RAISE EXCEPTION 'ATTENDANCE FAILURE: Expected exactly 1 adjustment record!';
   END IF;
 
-  -- 6, 10, 11. Student B full-month opt-out for July 2027 (31 days = ₹3,100) -> ₹0 wallet, ₹1,400 excess (-₹1,400) carried to Aug 2027!
+  PERFORM public.admin_settle_month_reductions(v_m1, 'admin_manual'::text, FALSE);
+  SELECT * INTO v_acct_m2 FROM public.monthly_accounts WHERE student_id = v_student_a AND billing_month = v_m2;
+  IF v_acct_m2.reduction_credit_paise <> 20000 THEN
+    RAISE EXCEPTION 'SETTLEMENT FAILURE: Expected ₹200 in June food wallet after confirming 1 conflict day, got %', v_acct_m2.reduction_credit_paise;
+  END IF;
+
+  -- 6, 10, 11. Student B full-month 31-day reduction for July 2027 (₹3,100 gross -> capped at ₹3,000 in Aug 2027; fixed ₹1,700 remains payable, ₹100 excess forfeited!)
   PERFORM set_config('request.jwt.claim.sub', v_student_b::text, true);
-  SET LOCAL ROLE authenticated;
   v_batch_res := public.submit_date_range_reduction_request('2027-07-01'::date, '2027-07-31'::date, 'Summer break'::text, '2026.1'::text, TRUE);
   v_batch_id := (v_batch_res->'batch'->>'id')::uuid;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   PERFORM public.admin_review_reduction_batch(v_batch_id, 'approved'::text, NULL, NULL);
+  PERFORM public.admin_settle_month_reductions(v_m3, 'admin_manual'::text, FALSE);
 
-  SELECT * INTO v_acct_b FROM public.monthly_accounts WHERE student_id = v_student_b AND billing_month = v_m3;
-  IF NOT v_acct_b.is_full_month_opt_out OR v_acct_b.base_food_wallet_paise <> 0 OR v_acct_b.fixed_payable_paise <> 0 OR v_acct_b.carried_out_excess_credit_paise <> 140000 THEN
-    RAISE EXCEPTION 'OPT-OUT FAILURE: Expected ₹0 wallet, ₹0 fixed due, and ₹1,400 excess carry-forward! Got fixed_pay=%, excess=%', v_acct_b.fixed_payable_paise, v_acct_b.carried_out_excess_credit_paise;
-  END IF;
-
-  -- Verify August 2027 inherits ₹1,400 excess automatically -> remaining fixed due = ₹300
-  v_acct_b := public.ensure_student_monthly_account(v_student_b, '2027-08-01'::date);
-  IF v_acct_b.carried_in_excess_credit_paise <> 140000 OR v_acct_b.fixed_payable_paise <> 30000 THEN
-    RAISE EXCEPTION 'CARRY-FORWARD FAILURE: Expected ₹1,400 carried in and ₹300 fixed payable in Aug 2027! Got %', v_acct_b.fixed_payable_paise;
+  SELECT * INTO v_acct_b FROM public.monthly_accounts WHERE student_id = v_student_b AND billing_month = '2027-08-01'::date;
+  IF v_acct_b.reduction_credit_paise <> 300000 OR v_acct_b.excess_benefit_forfeited_paise <> 10000 OR v_acct_b.fixed_payable_paise <> 170000 OR v_acct_b.amount_payable_paise <> 170000 THEN
+    RAISE EXCEPTION 'FULL-MONTH WALLET CAP FAILURE: Expected ₹3,000 applied, ₹100 forfeited, ₹1,700 fixed payable! Got red=%, forfeit=%, fixed_pay=%, total=%',
+      v_acct_b.reduction_credit_paise, v_acct_b.excess_benefit_forfeited_paise, v_acct_b.fixed_payable_paise, v_acct_b.amount_payable_paise;
   END IF;
 
   -- Clean lint check on unused variable

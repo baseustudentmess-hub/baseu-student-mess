@@ -215,18 +215,30 @@ export function computeMonthlyReconciliation(
     monthAccountIds.has(p.monthly_account_id)
   );
 
-  const expectedCollectionPaise = monthAccounts.reduce(
-    (sum, a) => sum + (a.amount_payable_paise ?? a.fixed_charge_paise + a.base_food_wallet_paise),
-    0
-  );
+  const expectedCollectionPaise = monthAccounts.reduce((sum, a) => {
+    const netFixed = Math.max(0, a.fixed_charge_paise + (a.admin_fixed_adjustment_paise ?? 0));
+    const appliedBenefits = Math.min(
+      a.base_food_wallet_paise,
+      (a.reduction_credit_paise ?? 0) + (a.representative_benefit_paise ?? 0)
+    );
+    const netWallet = Math.max(
+      0,
+      a.base_food_wallet_paise - appliedBenefits + (a.admin_wallet_adjustment_paise ?? 0)
+    );
+    return sum + netFixed + netWallet;
+  }, 0);
 
   const actualVerifiedCollectionPaise = monthPayments
-    .filter((p) => p.payment_status === 'verified')
-    .reduce((sum, p) => sum + p.amount_paise, 0);
+    .filter((p) => ['verified', 'partially_refunded'].includes(p.payment_status))
+    .reduce((sum, p) => {
+      const gross = p.effective_amount_paise ?? p.amount_paise;
+      const refunded = p.refunded_paise ?? 0;
+      return sum + Math.max(0, gross - refunded);
+    }, 0);
 
-  const outstandingCollectionPaise = Math.max(
-    0,
-    expectedCollectionPaise - actualVerifiedCollectionPaise
+  const outstandingCollectionPaise = monthAccounts.reduce(
+    (sum, a) => sum + (a.amount_payable_paise ?? 0),
+    0
   );
 
   const fixedChargeAllocationPaise = monthAccounts.reduce(
@@ -263,6 +275,54 @@ export function computeMonthlyReconciliation(
   };
 }
 
+export interface CombinedBenefitAllocation {
+  baseFoodWalletPaise: number;
+  grossRepBenefitPaise: number;
+  grossReductionCreditPaise: number;
+  appliedRepBenefitPaise: number;
+  appliedReductionCreditPaise: number;
+  appliedCombinedBenefitPaise: number;
+  forfeitedExcessPaise: number;
+  netFoodWalletChargePaise: number;
+}
+
+/**
+ * Deterministic Phase 3 Wallet Cap Rule (Decisions 2 & 6, Section 15):
+ * 1. Mess Representative benefit applies first up to baseFoodWalletPaise.
+ * 2. Finalized Mess Reduction credit fills remaining room up to baseFoodWalletPaise.
+ * 3. Excess beyond baseFoodWalletPaise is forfeited and NEVER carried forward.
+ * 4. Fixed establishment charges remain unreduced.
+ */
+export function calculateCombinedBenefitAllocation(params: {
+  baseFoodWalletPaise: number;
+  grossRepBenefitPaise: number;
+  grossReductionCreditPaise: number;
+  adminWalletAdjustmentPaise?: number;
+}): CombinedBenefitAllocation {
+  const cap = Math.max(0, Math.round(params.baseFoodWalletPaise));
+  const grossRep = Math.max(0, Math.round(params.grossRepBenefitPaise));
+  const grossRed = Math.max(0, Math.round(params.grossReductionCreditPaise));
+  const walletAdj = Math.round(params.adminWalletAdjustmentPaise ?? 0);
+
+  const appliedRep = Math.min(cap, grossRep);
+  const remainingRoom = Math.max(0, cap - appliedRep);
+  const appliedRed = Math.min(remainingRoom, grossRed);
+  const appliedCombined = appliedRep + appliedRed;
+  const forfeited = Math.max(0, grossRep + grossRed - appliedCombined);
+  const netCharge = Math.max(0, cap - appliedCombined + walletAdj);
+
+  return {
+    baseFoodWalletPaise: cap,
+    grossRepBenefitPaise: grossRep,
+    grossReductionCreditPaise: grossRed,
+    appliedRepBenefitPaise: appliedRep,
+    appliedReductionCreditPaise: appliedRed,
+    appliedCombinedBenefitPaise: appliedCombined,
+    forfeitedExcessPaise: forfeited,
+    netFoodWalletChargePaise: netCharge,
+  };
+}
+
 export function calculateStudentMessSummary(
   input: StudentFinancialInput
 ): StudentFinancialSummary {
@@ -272,10 +332,13 @@ export function calculateStudentMessSummary(
   const carriedForwardCreditsPaise = input.carriedForwardCreditsPaise;
   const representativeBenefitsPaise = input.representativeBenefitsPaise ?? 0;
 
-  const totalAvailableWalletPaise =
-    baseFoodWalletPaise +
-    carriedForwardCreditsPaise +
-    representativeBenefitsPaise;
+  const alloc = calculateCombinedBenefitAllocation({
+    baseFoodWalletPaise,
+    grossRepBenefitPaise: representativeBenefitsPaise,
+    grossReductionCreditPaise: carriedForwardCreditsPaise,
+  });
+
+  const totalAvailableWalletPaise = baseFoodWalletPaise;
 
   const remainingWalletBalancePaise = Math.max(
     0,
@@ -290,8 +353,11 @@ export function calculateStudentMessSummary(
     fixedChargesPaise,
     baseFoodWalletPaise,
     totalMonthlyFeePaise,
-    carriedForwardCreditsPaise,
-    representativeBenefitsPaise,
+    carriedForwardCreditsPaise: alloc.appliedReductionCreditPaise,
+    representativeBenefitsPaise: alloc.appliedRepBenefitPaise,
+    appliedCombinedBenefitPaise: alloc.appliedCombinedBenefitPaise,
+    forfeitedExcessPaise: alloc.forfeitedExcessPaise,
+    netFoodWalletChargePaise: alloc.netFoodWalletChargePaise,
     totalAvailableWalletPaise,
     remainingWalletBalancePaise,
     spentFromWalletPaise: input.spentFromWalletPaise,
@@ -301,9 +367,13 @@ export function calculateStudentMessSummary(
   };
 }
 
-export function calculateReductionCreditPaise(days: number): number {
+export function calculateReductionCreditPaise(
+  days: number,
+  dailyRatePaise: number = REDUCTION_CREDIT_PER_DAY_PAISE
+): number {
   const safeDays = Math.max(0, Math.floor(days));
-  return safeDays * REDUCTION_CREDIT_PER_DAY_PAISE;
+  const safeRate = Math.max(0, Math.round(dailyRatePaise));
+  return safeDays * safeRate;
 }
 
 export function formatINR(
@@ -577,24 +647,32 @@ export function computeFlexiblePaymentOptions(
     account?.fixed_payable_paise ??
     Math.max(
       0,
-      fixedCharge -
-        (account?.carried_in_excess_credit_paise ?? 0) -
-        (account?.reduction_credit_adjusted_paise ?? 0) -
+      fixedCharge +
+        (account?.admin_fixed_adjustment_paise ?? 0) -
         (account?.fixed_paid_paise ?? 0)
     );
-  const optedOut = Boolean(account?.is_full_month_opt_out);
   const baseWallet =
     account?.base_food_wallet_paise ??
     fallbackConfig?.monthly_meal_allocation_paise ??
     BASE_FOOD_WALLET_PAISE;
-  const walletPayable = optedOut
-    ? 0
-    : account?.wallet_payable_paise ??
-      Math.max(0, baseWallet - (account?.wallet_paid_paise ?? 0));
+  const appliedBenefits = Math.min(
+    baseWallet,
+    (account?.reduction_credit_paise ?? 0) +
+      (account?.representative_benefit_paise ?? 0)
+  );
+  const netWalletCharge = Math.max(
+    0,
+    baseWallet - appliedBenefits + (account?.admin_wallet_adjustment_paise ?? 0)
+  );
+  const walletPayable =
+    account?.wallet_payable_paise ??
+    Math.max(0, netWalletCharge - (account?.wallet_paid_paise ?? 0));
 
   const fixedStatus: ComponentPaymentStatus =
     account?.fixed_payment_status ??
-    (account?.payment_status === 'paid'
+    (fixedPayable === 0
+      ? 'paid'
+      : account?.payment_status === 'paid'
       ? 'paid'
       : account?.payment_status === 'pending_verification'
       ? 'pending_verification'
@@ -604,7 +682,9 @@ export function computeFlexiblePaymentOptions(
 
   const walletStatus: ComponentPaymentStatus =
     account?.wallet_payment_status ??
-    (account?.payment_status === 'paid' && !optedOut
+    (walletPayable === 0
+      ? 'paid'
+      : account?.payment_status === 'paid'
       ? 'paid'
       : account?.payment_status === 'pending_verification'
       ? 'pending_verification'
@@ -620,7 +700,6 @@ export function computeFlexiblePaymentOptions(
 
   const walletEligible =
     Boolean(account) &&
-    !optedOut &&
     walletPayable > 0 &&
     walletStatus !== 'paid' &&
     walletStatus !== 'pending_verification';
@@ -638,12 +717,12 @@ export function computeFlexiblePaymentOptions(
       eligible: fixedEligible,
       statusLabel:
         fixedPayable === 0
-          ? 'Covered by Credit'
+          ? 'Paid'
           : formatComponentStatusLabel(fixedStatus),
       disabledReason: !account
         ? 'Monthly billing account is initializing.'
         : fixedPayable === 0
-        ? 'Fully covered by reduction excess credit.'
+        ? 'Fixed charges are already verified and Paid.'
         : fixedStatus === 'paid'
         ? 'Fixed charges are already verified and Paid.'
         : fixedStatus === 'pending_verification'
@@ -653,19 +732,20 @@ export function computeFlexiblePaymentOptions(
     {
       component: 'wallet_only',
       label: 'Option B — Food Wallet Only',
-      description: 'Fund your monthly dining food wallet separately.',
+      description: 'Fund your net monthly dining food wallet separately.',
       amountPaise: walletPayable,
       fixedPartPaise: 0,
       walletPartPaise: walletPayable,
       eligible: walletEligible,
-      statusLabel: optedOut
-        ? 'Opted Out (₹0)'
-        : formatComponentStatusLabel(walletStatus),
+      statusLabel:
+        walletPayable === 0 && appliedBenefits >= baseWallet
+          ? 'Covered by Benefits (₹0)'
+          : formatComponentStatusLabel(walletStatus),
       disabledReason: !account
         ? 'Monthly billing account is initializing.'
-        : optedOut
-        ? 'Food component is opted out due to approved full-month reduction.'
-        : walletStatus === 'paid'
+        : walletPayable === 0 && appliedBenefits >= baseWallet
+        ? 'Food wallet charge is 100% covered by finalized reduction / representative benefits.'
+        : walletStatus === 'paid' || walletPayable === 0
         ? 'Food wallet allocation is already verified and Paid.'
         : walletStatus === 'pending_verification'
         ? 'Food wallet UPI submission is Pending Verification.'
@@ -674,13 +754,13 @@ export function computeFlexiblePaymentOptions(
     {
       component: 'both',
       label: 'Option C — Both Together',
-      description: 'Settle Fixed Charges and Food Wallet in a single payment.',
+      description: 'Settle Fixed Charges and Net Food Wallet in a single payment.',
       amountPaise: fixedPayable + walletPayable,
       fixedPartPaise: fixedPayable,
       walletPartPaise: walletPayable,
       eligible: bothEligible,
       statusLabel:
-        fixedStatus === 'paid' && (optedOut || walletStatus === 'paid')
+        fixedStatus === 'paid' && walletStatus === 'paid'
           ? 'Paid'
           : fixedStatus === 'pending_verification' ||
             walletStatus === 'pending_verification'
@@ -690,10 +770,10 @@ export function computeFlexiblePaymentOptions(
           : 'Unpaid',
       disabledReason: !account
         ? 'Monthly billing account is initializing.'
-        : optedOut
-        ? 'Food wallet is opted out this month; select Option A — Fixed Charges Only.'
         : fixedStatus === 'paid' && walletStatus === 'paid'
         ? 'Both components are already Paid.'
+        : walletPayable === 0 && fixedEligible
+        ? 'Food wallet is already covered; select Option A — Fixed Charges Only.'
         : fixedStatus === 'paid' || walletStatus === 'paid'
         ? 'One component is already Paid; select the remaining unpaid component above.'
         : fixedStatus === 'pending_verification' ||
@@ -777,8 +857,19 @@ export function isDateRangeCancellable(
   fromDateISO: string,
   now: Date = new Date()
 ): boolean {
-  if (status !== 'pending') return false;
+  if (!['pending', 'approved', 'partially_cancelled'].includes(status)) return false;
   return isDateEligibleForReduction(fromDateISO, now);
+}
+
+export function isDateCancellableForStudent(
+  status: string,
+  requestedDateISO: string,
+  settlementStatus?: string,
+  now: Date = new Date()
+): boolean {
+  if (!['pending', 'approved'].includes(status)) return false;
+  if (settlementStatus === 'applied') return false;
+  return isDateEligibleForReduction(requestedDateISO, now);
 }
 
 /**
@@ -900,16 +991,25 @@ export function computeExpandedFinancialOverview(params: {
   let paidStudentsCount = 0;
   let partiallyPaidStudentsCount = 0;
   let unpaidStudentsCount = 0;
-  let totalPayablePaise = 0;
+  let totalExpectedBilledPaise = 0;
   for (const acct of monthAccounts) {
-    totalPayablePaise += acct.amount_payable_paise ?? acct.fixed_charge_paise + acct.base_food_wallet_paise;
+    const netFixed = Math.max(0, acct.fixed_charge_paise + (acct.admin_fixed_adjustment_paise ?? 0));
+    const appliedBenefits = Math.min(
+      acct.base_food_wallet_paise,
+      (acct.reduction_credit_paise ?? 0) + (acct.representative_benefit_paise ?? 0)
+    );
+    const netWallet = Math.max(
+      0,
+      acct.base_food_wallet_paise - appliedBenefits + (acct.admin_wallet_adjustment_paise ?? 0)
+    );
+    totalExpectedBilledPaise += netFixed + netWallet;
     if (acct.payment_status === 'paid') paidStudentsCount += 1;
     else if (acct.payment_status === 'partially_paid') partiallyPaidStudentsCount += 1;
     else unpaidStudentsCount += 1;
   }
   const collectionRatePct =
-    totalPayablePaise > 0
-      ? Math.min(100, Math.round((netVerifiedPaise / totalPayablePaise) * 1000) / 10)
+    totalExpectedBilledPaise > 0
+      ? Math.min(100, Math.round((netVerifiedPaise / totalExpectedBilledPaise) * 1000) / 10)
       : 0;
 
   const dailyMap = new Map<string, { amountPaise: number; count: number }>();

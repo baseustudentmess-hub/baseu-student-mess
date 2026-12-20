@@ -30,14 +30,46 @@ export function buildPrintableStatementHtml(statement: MonthlyStatementPayload):
   const monthLabel = formatBillingMonth(statement.billing_month);
   const acct = statement.account;
   const fixedChargePaise = acct?.fixed_charge_paise ?? 0;
-  const baseWalletPaise = acct?.is_full_month_opt_out ? 0 : acct?.base_food_wallet_paise ?? 0;
+  const baseWalletPaise = acct?.base_food_wallet_paise ?? 0;
+  const repBenefitPaise = acct?.representative_benefit_paise ?? 0;
+  const appliedReductionPaise = acct?.reduction_credit_paise ?? 0;
+  const appliedCombinedPaise = acct?.applied_combined_benefit_paise ?? Math.min(baseWalletPaise, repBenefitPaise + appliedReductionPaise);
   const fixedPayablePaise = acct?.fixed_payable_paise ?? 0;
-  const walletPayablePaise = acct?.is_full_month_opt_out ? 0 : acct?.wallet_payable_paise ?? 0;
+  const walletPayablePaise = acct?.wallet_payable_paise ?? 0;
   const outstandingPaise = fixedPayablePaise + walletPayablePaise;
   const closingBalancePaise =
     (acct?.carried_out_excess_credit_paise ?? 0) > 0
       ? -(acct?.carried_out_excess_credit_paise ?? 0)
       : outstandingPaise;
+
+  const repRowsHtml =
+    statement.representative_benefits.length === 0
+      ? `<tr><td colspan="4" style="text-align:center;color:#5F6B78;">No representative benefit allocations for this billing month.</td></tr>`
+      : statement.representative_benefits
+          .map(
+            (rb) => `<tr>
+              <td>${escapeHtml(formatShortDate(rb.created_at))}</td>
+              <td>${escapeHtml(rb.benefit_period)} (${rb.benefit_days} days × ${escapeHtml(formatINR(rb.daily_meal_price_snapshot_paise))})</td>
+              <td>${escapeHtml(rb.description)}</td>
+              <td style="text-align:right;font-weight:600;">${escapeHtml(formatINR(rb.amount_paise))}</td>
+            </tr>`
+          )
+          .join('');
+
+  const accountAdjRowsHtml =
+    (statement.adjustments ?? []).length === 0
+      ? `<tr><td colspan="5" style="text-align:center;color:#5F6B78;">No authorized monthly account adjustments recorded.</td></tr>`
+      : (statement.adjustments ?? [])
+          .map(
+            (adj) => `<tr>
+              <td>${escapeHtml(formatShortDate(adj.created_at))}</td>
+              <td>${escapeHtml(adj.component.replace(/_/g, ' '))}</td>
+              <td>${escapeHtml(adj.adjustment_type.replace(/_/g, ' '))}</td>
+              <td>${escapeHtml(adj.reason)}</td>
+              <td style="text-align:right;font-weight:600;">${escapeHtml(formatINR(adj.amount_paise, { showSign: adj.amount_paise > 0 }))}</td>
+            </tr>`
+          )
+          .join('');
 
   const paymentRowsHtml =
     statement.payments.length === 0
@@ -128,16 +160,16 @@ export function buildPrintableStatementHtml(statement: MonthlyStatementPayload):
         <p class="sub">Dr. B. R. Ambedkar School of Economics University, Bengaluru · Monthly Financial Statement</p>
       </div>
       <div style="text-align:right;font-size:12px;">
-        <strong>${escapeHtml(monthLabel)}</strong><br/>
-        <span style="color:#5F6B78;">${escapeHtml(statement.student.full_name)} (${escapeHtml(statement.student.student_roll_no)})</span>
+        <strong>${escapeHtml(monthLabel)}${statement.is_closed ? ' · CLOSED CYCLE' : ''}</strong><br/>
+        <span style="color:#5F6B78;">${escapeHtml(statement.student.full_name)} (${escapeHtml(statement.student.student_roll_no)})${statement.student.batch_name ? ' · ' + escapeHtml(statement.student.batch_name) : ''}</span>
       </div>
     </div>
 
     <div class="grid">
       <div class="kpi"><div class="kpi-label">Fixed Charges</div><div class="kpi-val">${escapeHtml(formatINR(fixedChargePaise))}</div></div>
-      <div class="kpi"><div class="kpi-label">Food Wallet Alloc.</div><div class="kpi-val">${escapeHtml(formatINR(baseWalletPaise))}</div></div>
-      <div class="kpi"><div class="kpi-label">Reduction + Rep Credits</div><div class="kpi-val">${escapeHtml(formatINR((acct?.reduction_credit_paise ?? 0) + (acct?.representative_benefit_paise ?? 0)))}</div></div>
-      <div class="kpi"><div class="kpi-label">Closing / Outstanding</div><div class="kpi-val">${escapeHtml(formatINR(closingBalancePaise))}</div></div>
+      <div class="kpi"><div class="kpi-label">Base Food Wallet</div><div class="kpi-val">${escapeHtml(formatINR(baseWalletPaise))}</div></div>
+      <div class="kpi"><div class="kpi-label">Applied Benefits (Capped)</div><div class="kpi-val">${escapeHtml(formatINR(appliedCombinedPaise))}</div></div>
+      <div class="kpi"><div class="kpi-label">Outstanding Due</div><div class="kpi-val">${escapeHtml(formatINR(closingBalancePaise))}</div></div>
     </div>
 
     <h3>Payments (Verified, Pending &amp; Failed)</h3>
@@ -164,9 +196,23 @@ export function buildPrintableStatementHtml(statement: MonthlyStatementPayload):
       <tbody>${ledgerRowsHtml}</tbody>
     </table>
 
+    <h3>Representative Benefits</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Period</th><th>Description</th><th style="text-align:right;">Gross Value</th></tr></thead>
+      <tbody>${repRowsHtml}</tbody>
+    </table>
+
+    <h3>Authorized Account Adjustments</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Component</th><th>Type</th><th>Reason</th><th style="text-align:right;">Adjustment</th></tr></thead>
+      <tbody>${accountAdjRowsHtml}</tbody>
+    </table>
+
     <p class="footer">
       Generated by ${escapeHtml(statement.committee_name || COMMITTEE_NAME)}.
-      Outstanding balance due: ${escapeHtml(formatINR(outstandingPaise))}. Excess credit carried forward: ${escapeHtml(formatINR(acct?.carried_out_excess_credit_paise ?? 0))}.
+      Note: A Monthly Billing Statement is an account ledger summary and is distinct from a Verified Payment Receipt.
+      Outstanding balance due: ${escapeHtml(formatINR(outstandingPaise))}.
+      ${(acct?.excess_benefit_forfeited_paise ?? 0) > 0 ? ` Excess benefits above wallet cap forfeited: ${escapeHtml(formatINR(acct?.excess_benefit_forfeited_paise ?? 0))}.` : ''}
     </p>
   </div>
 </body>
@@ -204,15 +250,21 @@ export const MonthlyStatementModal: React.FC<MonthlyStatementModalProps> = ({
 
   const acct = statement?.account ?? null;
   const fixedPayable = acct?.fixed_payable_paise ?? 0;
-  const walletPayable = acct?.is_full_month_opt_out ? 0 : acct?.wallet_payable_paise ?? 0;
+  const walletPayable = acct?.wallet_payable_paise ?? 0;
   const outstandingPaise = fixedPayable + walletPayable;
 
   return (
     <Modal
       open={Boolean(statement)}
       onClose={onClose}
-      title={`Monthly Payment Statement — ${statement ? formatBillingMonth(statement.billing_month) : ''}`}
-      subtitle={statement ? `${COMMITTEE_NAME} · ${statement.student.full_name} (${statement.student.student_roll_no})` : undefined}
+      title={`Monthly Billing Statement — ${statement ? formatBillingMonth(statement.billing_month) : ''}`}
+      subtitle={
+        statement
+          ? `${COMMITTEE_NAME} · ${statement.student.full_name} (${statement.student.student_roll_no})${
+              statement.student.batch_name ? ` · ${statement.student.batch_name}` : ''
+            }`
+          : undefined
+      }
       footer={
         statement && (
           <>
@@ -265,13 +317,13 @@ export const MonthlyStatementModal: React.FC<MonthlyStatementModalProps> = ({
             <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3">
               <p className="text-[11px] text-[#5F6B78]">Base Food Wallet</p>
               <p className="font-semibold text-sm text-[#142238] mt-0.5 tabular-nums">
-                {formatINR(acct?.is_full_month_opt_out ? 0 : acct?.base_food_wallet_paise ?? 0)}
+                {formatINR(acct?.base_food_wallet_paise ?? 0)}
               </p>
             </div>
             <div className="rounded-xl bg-[#EEF4EF] border border-[#9DBBA5]/50 p-3">
-              <p className="text-[11px] text-[#245235]">Reduction &amp; Rep Credits</p>
+              <p className="text-[11px] text-[#245235]">Applied Credits (Capped)</p>
               <p className="font-semibold text-sm text-[#245235] mt-0.5 tabular-nums">
-                +{formatINR((acct?.reduction_credit_paise ?? 0) + (acct?.representative_benefit_paise ?? 0))}
+                −{formatINR(acct?.applied_combined_benefit_paise ?? (acct?.reduction_credit_paise ?? 0) + (acct?.representative_benefit_paise ?? 0))}
               </p>
             </div>
             <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3">
@@ -367,10 +419,45 @@ export const MonthlyStatementModal: React.FC<MonthlyStatementModalProps> = ({
             </div>
           )}
 
+          {(statement.adjustments ?? []).length > 0 && (
+            <div className="rounded-xl bg-[#F7F7F3] border border-[#142238]/10 p-3 space-y-1">
+              <p className="font-semibold text-[#142238]">Authorized Account Adjustments</p>
+              {(statement.adjustments ?? []).map((a) => (
+                <p key={a.id} className="text-[#5F6B78]">
+                  {a.component.replace(/_/g, ' ')} ({formatINR(a.amount_paise, { showSign: a.amount_paise > 0 })}): {a.reason}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {statement.wallet_transactions.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-semibold text-[#142238]">
+                Wallet &amp; Credit Ledger Entries ({statement.wallet_transactions.length})
+              </h4>
+              <div className="rounded-xl border border-[#142238]/10 max-h-40 overflow-y-auto divide-y divide-[#142238]/8">
+                {statement.wallet_transactions.map((t) => (
+                  <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#142238] capitalize">
+                        {t.transaction_type.replace(/_/g, ' ')}
+                      </p>
+                      <p className="text-[11px] text-[#5F6B78] truncate">{t.description}</p>
+                    </div>
+                    <span className="font-semibold tabular-nums shrink-0 text-[#142238]">
+                      {formatINR(t.amount_paise, { showSign: t.amount_paise > 0 })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-start gap-2 text-[11px] text-[#5F6B78]">
             <ShieldCheck className="w-4 h-4 text-[#467E59] shrink-0 mt-0.5" />
             <span>
-              Official monthly statement compiled by {COMMITTEE_NAME}. Use Print / Save PDF to archive a signed-layout PDF copy.
+              Official monthly statement compiled by {COMMITTEE_NAME}. Note: This ledger statement is separate from verified payment receipts.
+              {statement.is_closed ? ` Billing cycle closed ${statement.closed_at ? formatShortDate(statement.closed_at) : ''}.` : ''}
             </span>
           </div>
         </div>

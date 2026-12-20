@@ -54,11 +54,11 @@ describe('Date-Range Mess Reduction & Advance Notice IST Rules', () => {
     ).toBe(true);
   });
 
-  it('permits student cancellation requests only for pending future date ranges', () => {
+  it('permits student cancellation for future pending or approved date ranges only', () => {
     const now = new Date('2027-01-14T10:00:00Z'); // IST Jan 14
     expect(isDateRangeCancellable('pending', '2027-01-16', now)).toBe(true);
     expect(isDateRangeCancellable('pending', '2027-01-14', now)).toBe(false);
-    expect(isDateRangeCancellable('approved', '2027-01-20', now)).toBe(false);
+    expect(isDateRangeCancellable('approved', '2027-01-20', now)).toBe(true);
     expect(isDateRangeCancellable('rejected', '2027-01-20', now)).toBe(false);
   });
 });

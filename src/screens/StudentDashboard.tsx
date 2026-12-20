@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bell,
   CalendarMinus,
   CheckCircle2,
   ClipboardList,
@@ -51,6 +52,7 @@ import {
 } from '../domain/finance';
 import {
   fetchStudentDashboardData,
+  markStudentNotificationsRead,
   type StudentDashboardPayload,
 } from '../services/studentService';
 import { StudentPaymentsView } from '../components/StudentPaymentsView';
@@ -140,6 +142,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const reductionBatches = payload?.reductionBatches ?? [];
   const blockedDates = payload?.blockedDates ?? [];
   const notifications = payload?.notifications ?? [];
+  const unreadNotifs = useMemo(
+    () => notifications.filter((n) => !n.is_read),
+    [notifications]
+  );
+  const openConflictsCount = useMemo(
+    () =>
+      (payload?.attendanceConflicts ?? []).filter(
+        (c) => c.status === 'pending_review' || c.status === 'needs_verification'
+      ).length,
+    [payload?.attendanceConflicts]
+  );
+  const lifecycle = payload?.creditLifecycleSummary ?? null;
   const transactions = payload?.walletTransactions ?? [];
   const payments = payload?.payments ?? [];
   const receipts = payload?.receipts ?? [];
@@ -235,6 +249,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               ? 'approved'
               : row.transaction_type === 'fixed_charge'
               ? 'compulsory'
+              : row.transaction_type === 'attendance_reversal' ||
+                row.transaction_type === 'account_reversal' ||
+                row.transaction_type === 'payment_refund' ||
+                row.transaction_type === 'benefit_cap_forfeiture'
+              ? 'rejected'
               : 'posted'
           }
           label={
@@ -246,6 +265,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               ? 'Fixed Fee'
               : row.transaction_type === 'base_wallet'
               ? 'Base Wallet'
+              : row.transaction_type === 'attendance_reversal'
+              ? 'Attendance Reversal'
+              : row.transaction_type === 'account_adjustment_fixed' ||
+                row.transaction_type === 'account_adjustment_wallet' ||
+                row.transaction_type === 'account_reversal'
+              ? 'Account Adjustment'
+              : row.transaction_type === 'fee_revision_fixed' ||
+                row.transaction_type === 'fee_revision_wallet'
+              ? 'Fee Revision'
+              : row.transaction_type === 'fee_payment_fixed' ||
+                row.transaction_type === 'fee_payment_wallet'
+              ? 'Fee Payment'
+              : row.transaction_type === 'payment_refund'
+              ? 'Refund'
               : 'Adjustment'
           }
         />
@@ -452,7 +485,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         <div className="flex items-center justify-between gap-3">
                           <div className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-[#C8AD7F]">
                             <Wallet className="w-3.5 h-3.5" />
-                            <span>Current Food Wallet Balance</span>
+                            <span>Food Wallet Allocation &amp; Benefits</span>
                           </div>
                           <span className="text-xs text-white/60 tabular-nums">
                             {cycleLabel}
@@ -465,12 +498,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             className="font-editorial text-4xl sm:text-5xl font-medium tracking-[-0.02em] text-white"
                           />
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#9DBBA5]/18 text-[#9DBBA5] border border-[#9DBBA5]/30 tabular-nums">
-                            +{formatINR(summary.carriedForwardCreditsPaise)}{' '}
-                            reduction credits
+                            -{formatINR(summary.carriedForwardCreditsPaise)}{' '}
+                            applied reduction
                           </span>
                           {summary.representativeBenefitsPaise > 0 && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#C8AD7F]/20 text-[#E6D4B2] border border-[#C8AD7F]/35 tabular-nums">
-                              <Award className="w-3 h-3" />+
+                              <Award className="w-3 h-3" />-
                               {formatINR(summary.representativeBenefitsPaise)}{' '}
                               rep benefit
                             </span>
@@ -478,37 +511,39 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         </div>
 
                         <p className="mt-3 text-sm text-white/70 leading-relaxed max-w-lg">
-                          Your {cycleLabel} food wallet combines your{' '}
+                          Monthly wallet entitlement is{' '}
                           <span className="text-white font-medium tabular-nums">
                             {formatINR(summary.baseFoodWalletPaise)}
-                          </span>{' '}
-                          base monthly allocation and{' '}
+                          </span>
+                          . Finalized reduction credits (
                           <span className="text-[#9DBBA5] font-medium tabular-nums">
                             {formatINR(summary.carriedForwardCreditsPaise)}
-                          </span>{' '}
-                          from approved reductions
+                          </span>
+                          )
                           {summary.representativeBenefitsPaise > 0 && (
                             <>
                               {' '}
-                              plus{' '}
+                              and Mess Rep benefit (
                               <span className="text-[#E6D4B2] font-medium tabular-nums">
                                 {formatINR(summary.representativeBenefitsPaise)}
-                              </span>{' '}
-                              in Mess Representative food-wallet benefit
+                              </span>
+                              )
                             </>
-                          )}
-                          .
+                          )}{' '}
+                          reduce your wallet payable up to the{' '}
+                          {formatINR(summary.baseFoodWalletPaise)} cap (net wallet charge:{' '}
+                          <span className="text-white font-semibold tabular-nums">
+                            {formatINR(
+                              currentAccount?.net_food_wallet_charge_paise ??
+                                summary.netFoodWalletChargePaise ??
+                                summary.baseFoodWalletPaise
+                            )}
+                          </span>
+                          ).
                         </p>
                       </div>
 
-                      <div
-                        className={[
-                          'relative z-10 mt-8 pt-6 border-t border-white/12 grid grid-cols-1 gap-4 sm:gap-5',
-                          summary.representativeBenefitsPaise > 0
-                            ? 'sm:grid-cols-4'
-                            : 'sm:grid-cols-3',
-                        ].join(' ')}
-                      >
+                      <div className="relative z-10 mt-8 pt-6 border-t border-white/12 grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-5">
                         <div>
                           <p className="text-[11px] uppercase tracking-[0.07em] text-white/55">
                             Base Food Wallet
@@ -519,25 +554,30 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         </div>
                         <div>
                           <p className="text-[11px] uppercase tracking-[0.07em] text-white/55">
-                            Reduction Credits
+                            Applied Credits
                           </p>
                           <p className="mt-1 text-lg font-semibold text-[#9DBBA5] tabular-nums">
-                            +{formatINR(summary.carriedForwardCreditsPaise)}
+                            {formatINR(
+                              (summary.carriedForwardCreditsPaise ?? 0) +
+                                (summary.representativeBenefitsPaise ?? 0)
+                            )}
                           </p>
                         </div>
-                        {summary.representativeBenefitsPaise > 0 && (
-                          <div>
-                            <p className="text-[11px] uppercase tracking-[0.07em] text-white/55">
-                              Mess Rep Benefit
-                            </p>
-                            <p className="mt-1 text-lg font-semibold text-[#E6D4B2] tabular-nums">
-                              +{formatINR(summary.representativeBenefitsPaise)}
-                            </p>
-                          </div>
-                        )}
                         <div>
                           <p className="text-[11px] uppercase tracking-[0.07em] text-white/55">
-                            Fixed Charges (Separate)
+                            Net Wallet Due
+                          </p>
+                          <p className="mt-1 text-lg font-semibold text-white tabular-nums">
+                            {formatINR(
+                              currentAccount?.wallet_payable_paise ??
+                                summary.netFoodWalletChargePaise ??
+                                summary.baseFoodWalletPaise
+                            )}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] uppercase tracking-[0.07em] text-white/55">
+                            Fixed Charges
                           </p>
                           <p className="mt-1 text-lg font-semibold text-[#C8AD7F] tabular-nums">
                             {formatINR(summary.fixedChargesPaise)}
@@ -574,17 +614,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         <div className="mt-2">
                           <FeeLineItem
                             label="Fixed Establishment Charges"
-                            sublabel={
-                              currentAccount?.reduction_credit_adjusted_paise ||
-                              currentAccount?.carried_in_excess_credit_paise
-                                ? `After ${formatINR(
-                                    (currentAccount?.reduction_credit_adjusted_paise ??
-                                      0) +
-                                      (currentAccount?.carried_in_excess_credit_paise ??
-                                        0)
-                                  )} reduction credit offset`
-                                : 'Compulsory monthly fee — separate from food wallet'
-                            }
+                            sublabel="Compulsory monthly fee — never reduced by mess reductions"
                             paise={
                               currentAccount?.fixed_payable_paise ??
                               summary.fixedChargesPaise
@@ -603,52 +633,46 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           />
 
                           <FeeLineItem
-                            label="Base Food Wallet"
+                            label="Net Food Wallet Charge"
                             sublabel={
-                              currentAccount?.is_full_month_opt_out
-                                ? 'Opted out via approved full-month reduction'
-                                : 'Monthly dining allocation before reduction credits'
+                              (currentAccount?.applied_combined_benefit_paise ??
+                                summary.appliedCombinedBenefitPaise ??
+                                0) > 0
+                                ? `After ${formatINR(
+                                    currentAccount?.applied_combined_benefit_paise ??
+                                      summary.appliedCombinedBenefitPaise ??
+                                      0
+                                  )} applied benefits (capped at ${formatINR(
+                                    summary.baseFoodWalletPaise
+                                  )})`
+                                : 'Monthly dining allocation before settled benefits'
                             }
                             paise={
-                              currentAccount?.is_full_month_opt_out
-                                ? 0
-                                : summary.baseFoodWalletPaise
+                              currentAccount?.net_food_wallet_charge_paise ??
+                              summary.netFoodWalletChargePaise ??
+                              summary.baseFoodWalletPaise
                             }
                             badge={
                               <StatusBadge
                                 tone={paymentStatusToBadgeTone(
-                                  currentAccount?.is_full_month_opt_out
-                                    ? 'posted'
-                                    : currentAccount?.wallet_payment_status ??
-                                      'unpaid'
+                                  currentAccount?.wallet_payment_status ??
+                                    'unpaid'
                                 )}
                                 label={formatComponentStatusLabel(
-                                  currentAccount?.wallet_payment_status,
-                                  currentAccount?.is_full_month_opt_out
+                                  currentAccount?.wallet_payment_status
                                 )}
                               />
                             }
                           />
 
                           <FeeLineItem
-                            label={
-                              (currentAccount?.carried_out_excess_credit_paise ??
-                                0) > 0
-                                ? 'Excess Credit Carried Forward'
-                                : 'Net Monthly Payable'
-                            }
-                            sublabel={`Daily meal rate ${formatINR(
-                              activeFeeConfig?.daily_meal_price_paise ?? 10_000
+                            label="Net Remaining Payable"
+                            sublabel={`Daily reduction rate ${formatINR(
+                              activeDailyRatePaise
                             )}/day`}
                             paise={
-                              (currentAccount?.carried_out_excess_credit_paise ??
-                                0) > 0
-                                ? -(
-                                    currentAccount?.carried_out_excess_credit_paise ??
-                                    0
-                                  )
-                                : currentAccount?.amount_payable_paise ??
-                                  summary.totalMonthlyFeePaise
+                              currentAccount?.amount_payable_paise ??
+                              summary.totalMonthlyFeePaise
                             }
                             emphasis="total"
                           />
@@ -710,7 +734,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                 onClick={() => setActiveTab('payments')}
                                 rightIcon={<ArrowUpRight className="w-3.5 h-3.5" />}
                               >
-                                Settle {formatINR(summary.totalMonthlyFeePaise)} Fee
+                                Settle{' '}
+                                {formatINR(
+                                  currentAccount?.amount_payable_paise ??
+                                    summary.totalMonthlyFeePaise
+                                )}{' '}
+                                Fee
                               </Button>
                             </div>
                           )}
@@ -719,16 +748,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <div className="mt-5 rounded-xl bg-[#F7F7F3] border border-[#142238]/8 px-4 py-3 flex items-start gap-2.5">
                         <Info className="w-4 h-4 text-[#34465D] shrink-0 mt-0.5" />
                         <p className="text-xs text-[#5F6B78] leading-relaxed">
-                          Each approved 1-day mess reduction earns{' '}
-                          <span className="font-semibold text-[#202A36] tabular-nums">
-                            {formatINR(activeDailyRatePaise)}
-                          </span>{' '}
-                          credited to the month following your requested date.
-                          Fixed charges (
+                          Approved reductions remain provisional during the absence
+                          month and settle at month-end ({formatINR(activeDailyRatePaise)}
+                          /day) into the following month&apos;s food wallet up to the{' '}
+                          {formatINR(summary.baseFoodWalletPaise)} cap. Fixed charges (
                           <span className="tabular-nums">
                             {formatINR(summary.fixedChargesPaise)}
                           </span>
-                          ) remain unchanged.
+                          ) remain compulsory.
                         </p>
                       </div>
                     </motion.div>
@@ -736,66 +763,137 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
                   {/* Metrics Strip */}
                   <section
-                    aria-label="Reduction and credit summary"
+                    aria-label="Reduction and credit lifecycle summary"
                     className="rounded-2xl bg-white border border-[#142238]/10 grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#142238]/8"
                   >
                     <div className="p-5 sm:p-6">
                       <div className="flex items-center gap-2 text-xs text-[#5F6B78] font-medium">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#467E59]" />
-                        <span>Approved Reductions</span>
+                        <span>Provisional Credits</span>
                       </div>
                       <p className="mt-2 font-editorial text-2xl sm:text-3xl text-[#142238] tabular-nums">
-                        {summary.approvedReductionDays}{' '}
-                        {summary.approvedReductionDays === 1 ? 'day' : 'days'}
+                        {formatINR(lifecycle?.approved_provisional_paise ?? 0)}
                       </p>
                       <p className="mt-1 text-xs text-[#5F6B78] tabular-nums">
-                        Total lifetime approved
+                        Awaiting month-end settlement
                       </p>
                     </div>
 
                     <div className="p-5 sm:p-6 border-l border-[#142238]/8 lg:border-l-0">
                       <div className="flex items-center gap-2 text-xs text-[#5F6B78] font-medium">
                         <Clock className="w-3.5 h-3.5 text-[#B38E4D]" />
-                        <span>Pending Requests</span>
+                        <span>Pending / Review</span>
                       </div>
                       <p className="mt-2 font-editorial text-2xl sm:text-3xl text-[#142238] tabular-nums">
-                        {summary.pendingReductionDays}{' '}
-                        {summary.pendingReductionDays === 1 ? 'day' : 'days'}
+                        {formatINR(
+                          (lifecycle?.pending_approval_paise ??
+                            summary.potentialNextCycleCreditPaise) +
+                            (lifecycle?.under_attendance_review_paise ?? 0)
+                        )}
                       </p>
                       <p className="mt-1 text-xs text-[#5F6B78] tabular-nums">
-                        {formatINR(summary.potentialNextCycleCreditPaise)} upon
-                        approval
+                        {summary.pendingReductionDays} pending day(s)
+                        {openConflictsCount > 0
+                          ? ` · ${openConflictsCount} attendance review`
+                          : ''}
                       </p>
                     </div>
 
                     <div className="p-5 sm:p-6">
                       <p className="text-xs text-[#5F6B78] font-medium">
-                        Cycle Credits Applied
+                        Finalized Credits Applied
                       </p>
                       <p className="mt-2 font-editorial text-2xl sm:text-3xl text-[#245235] tabular-nums">
-                        +{formatINR(summary.carriedForwardCreditsPaise)}
+                        {formatINR(summary.carriedForwardCreditsPaise)}
                       </p>
                       <p className="mt-1 text-xs text-[#5F6B78]">
                         In {cycleLabel} wallet
+                        {(currentAccount?.excess_benefit_forfeited_paise ?? 0) > 0
+                          ? ` · ${formatINR(
+                              currentAccount!.excess_benefit_forfeited_paise!
+                            )} cap limit`
+                          : ''}
                       </p>
                     </div>
 
                     <div className="p-5 sm:p-6 border-l border-[#142238]/8 lg:border-l-0">
                       <p className="text-xs text-[#5F6B78] font-medium">
-                        Available Food Wallet
+                        Cancelled / Disqualified
                       </p>
                       <p className="mt-2 font-editorial text-2xl sm:text-3xl text-[#142238] tabular-nums">
-                        {formatINR(summary.totalAvailableWalletPaise)}
+                        {formatINR(lifecycle?.cancelled_or_disqualified_paise ?? 0)}
                       </p>
                       <p className="mt-1 text-xs text-[#5F6B78] tabular-nums">
-                        {formatINR(summary.baseFoodWalletPaise)} base +{' '}
-                        {formatINR(summary.carriedForwardCreditsPaise)} credit
-                        {summary.representativeBenefitsPaise > 0
-                          ? ` + ${formatINR(summary.representativeBenefitsPaise)} rep`
-                          : ''}
+                        Lifetime self-cancelled or conflicted
                       </p>
                     </div>
                   </section>
+
+                  {/* In-App Notifications Summary (Unread or Latest 3) */}
+                  {notifications.length > 0 && (
+                    <section
+                      aria-label="Recent notifications"
+                      className="rounded-2xl bg-white border border-[#142238]/10 p-5 sm:p-6 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Bell className="w-4 h-4 text-[#142238]" />
+                          <h2 className="text-sm font-semibold text-[#142238]">
+                            Portal Alerts &amp; Notifications
+                          </h2>
+                          {unreadNotifs.length > 0 && (
+                            <StatusBadge
+                              tone="pending"
+                              label={`${unreadNotifs.length} Unread`}
+                            />
+                          )}
+                        </div>
+                        {unreadNotifs.length > 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={async () => {
+                              try {
+                                await markStudentNotificationsRead(
+                                  unreadNotifs.map((n) => n.id)
+                                );
+                                await loadDashboard();
+                              } catch {
+                                /* non-blocking */
+                              }
+                            }}
+                          >
+                            Mark all read
+                          </Button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {notifications.slice(0, 3).map((n) => (
+                          <div
+                            key={n.id}
+                            className={[
+                              'rounded-xl border px-3.5 py-2.5 text-xs',
+                              n.is_read
+                                ? 'bg-[#F7F7F3] border-[#142238]/8 text-[#5F6B78]'
+                                : 'bg-[#F9F3E6] border-[#C8AD7F]/60 text-[#202A36]',
+                            ].join(' ')}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-[#142238] truncate">
+                                {n.title}
+                              </p>
+                              <span className="text-[10px] shrink-0 tabular-nums opacity-75">
+                                {formatShortDate(n.created_at)}
+                              </span>
+                            </div>
+                            <p className="mt-1 leading-relaxed line-clamp-2">
+                              {n.message}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
 
                   {/* Recent Wallet Transactions */}
                   <section
@@ -913,6 +1011,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     requests={requests}
                     batches={reductionBatches}
                     notifications={notifications}
+                    attendanceConflicts={payload?.attendanceConflicts ?? []}
+                    modificationHistory={payload?.reductionModificationHistory ?? []}
+                    creditLifecycle={lifecycle}
                     feeConfigurations={payload?.feeConfigurations ?? []}
                     onRefresh={loadDashboard}
                     onApplyNow={() => setActiveTab('reduction')}

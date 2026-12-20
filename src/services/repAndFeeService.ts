@@ -1,6 +1,7 @@
 import { getCurrentIstBillingMonth } from '../domain/finance';
 import { requireSupabase } from '../lib/supabase';
 import type {
+  FeeImpactPreviewPayload,
   MessFeeConfigurationRecord,
   MessRepresentativeRecord,
   RepresentativeBenefitFrequency,
@@ -136,7 +137,39 @@ export async function applyMessFeeConfigurationAdmin(params: {
     throw new Error(normalizeRepFeeError(error));
   }
 
-  return data as ApplyFeeConfigurationResult;
+  const raw = data as Record<string, unknown>;
+  return {
+    configuration: raw.configuration as MessFeeConfigurationRecord,
+    accounts_synchronized: Number(raw.accounts_synchronized ?? raw.accounts_updated ?? 0),
+    already_paid_accounts: Number(raw.already_paid_accounts ?? raw.already_paid_count ?? 0),
+    pending_verification_accounts: Number(
+      raw.pending_verification_accounts ?? raw.pending_verification_count ?? 0
+    ),
+    unpaid_accounts: Number(raw.unpaid_accounts ?? raw.unpaid_count ?? 0),
+  };
+}
+
+export async function previewMessFeeImpactAdmin(params: {
+  fixedChargePaise: number;
+  monthlyMealAllocationPaise: number;
+  dailyMealPricePaise: number;
+  applyMode: 'current_month' | 'future_month';
+  effectiveFromMonth?: string;
+}): Promise<FeeImpactPreviewPayload> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_preview_mess_fee_impact', {
+    p_fixed_charge_paise: params.fixedChargePaise,
+    p_monthly_meal_allocation_paise: params.monthlyMealAllocationPaise,
+    p_daily_meal_price_paise: params.dailyMealPricePaise,
+    p_apply_mode: params.applyMode,
+    p_effective_from_month:
+      params.applyMode === 'future_month' ? params.effectiveFromMonth ?? null : null,
+  });
+
+  if (error || !data) {
+    throw new Error(normalizeRepFeeError(error));
+  }
+  return data as FeeImpactPreviewPayload;
 }
 
 export async function scheduleMessFeeChangeAdmin(params: {

@@ -67,7 +67,8 @@ describe('Mess Representative benefit calculation & Food Wallet isolation', () =
     expect(summary.fixedChargesPaise).toBe(170_000);
     expect(summary.totalMonthlyFeePaise).toBe(470_000);
     expect(summary.representativeBenefitsPaise).toBe(100_000);
-    expect(summary.totalAvailableWalletPaise).toBe(450_000); // ₹3,000 + ₹500 + ₹1,000
+    expect(summary.totalAvailableWalletPaise).toBe(300_000); // Wallet allocation remains ₹3,000
+    expect(summary.netFoodWalletChargePaise).toBe(150_000); // ₹3,000 - ₹500 red - ₹1,000 rep
   });
 
   it('preserves historical snapshot value even after future daily meal price rises to ₹120', () => {

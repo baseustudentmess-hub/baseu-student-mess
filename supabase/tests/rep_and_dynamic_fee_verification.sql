@@ -92,11 +92,11 @@ BEGIN
   FROM public.monthly_accounts
   WHERE student_id = v_student_a AND billing_month = v_current_ist_month;
 
-  IF v_acct.fixed_charge_paise <> 170000 OR v_acct.amount_payable_paise <> 470000 THEN
-    RAISE EXCEPTION 'FINANCIAL FAILURE: Fixed charges or payable modified by representative benefit!';
+  IF v_acct.fixed_charge_paise <> 170000 OR v_acct.fixed_payable_paise <> 170000 OR v_acct.amount_payable_paise <> 370000 THEN
+    RAISE EXCEPTION 'FINANCIAL FAILURE: Fixed charges modified or wallet payable mismatch! fixed=% pay=%', v_acct.fixed_payable_paise, v_acct.amount_payable_paise;
   END IF;
-  IF v_acct.representative_benefit_paise <> 100000 OR v_acct.total_food_wallet_paise < 400000 THEN
-    RAISE EXCEPTION 'FINANCIAL FAILURE: Expected >= ₹4,000 food wallet with ₹1,000 rep benefit!';
+  IF v_acct.representative_benefit_paise <> 100000 OR v_acct.wallet_payable_paise <> 200000 THEN
+    RAISE EXCEPTION 'FINANCIAL FAILURE: Expected ₹1,000 rep benefit & ₹2,000 net wallet due!';
   END IF;
 
   -- One-time rep cannot receive recurring monthly credit

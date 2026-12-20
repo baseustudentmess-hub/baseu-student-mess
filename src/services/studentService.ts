@@ -6,8 +6,10 @@ import {
 } from '../domain/finance';
 import { preparePaymentImageUpload } from '../utils/imageCompression';
 import type {
+  BillingCycleRecord,
   MessFeeConfigurationRecord,
   MessRepresentativeRecord,
+  MonthlyAccountAdjustmentRecord,
   MonthlyAccountRecord,
   MonthlyStatementPayload,
   MyRepresentativeCollectionsPayload,
@@ -20,7 +22,10 @@ import type {
   PortalSettingsRecord,
   PublicReceiptVerificationResult,
   ReductionAttendanceAdjustmentRecord,
+  ReductionAttendanceConflictRecord,
   ReductionBlockedDateRecord,
+  ReductionCreditLifecycleSummary,
+  ReductionModificationHistoryRecord,
   ReductionRequestBatchRecord,
   ReductionRequestRecord,
   RepresentativeBenefitTransactionRecord,
@@ -31,6 +36,7 @@ import type {
 export interface StudentDashboardPayload {
   currentMonthAccount: MonthlyAccountRecord | null;
   allMonthlyAccounts: MonthlyAccountRecord[];
+  billingCycles: BillingCycleRecord[];
   reductionRequests: ReductionRequestRecord[];
   reductionBatches: ReductionRequestBatchRecord[];
   blockedDates: ReductionBlockedDateRecord[];
@@ -46,6 +52,10 @@ export interface StudentDashboardPayload {
   representativeDesignations: MessRepresentativeRecord[];
   representativeBenefits: RepresentativeBenefitTransactionRecord[];
   attendanceAdjustments: ReductionAttendanceAdjustmentRecord[];
+  attendanceConflicts: ReductionAttendanceConflictRecord[];
+  reductionModificationHistory: ReductionModificationHistoryRecord[];
+  accountAdjustments: MonthlyAccountAdjustmentRecord[];
+  creditLifecycleSummary: ReductionCreditLifecycleSummary | null;
 }
 
 export interface GatewayOrderInitResponse {
@@ -140,6 +150,11 @@ export async function fetchStudentDashboardData(
     attemptsRes,
     refundsRes,
     notifLogsRes,
+    conflictsRes,
+    modHistRes,
+    acctAdjRes,
+    cyclesRes,
+    lifecycleRes,
   ] = await Promise.all([
     supabase
       .from('monthly_accounts')
@@ -219,6 +234,27 @@ export async function fetchStudentDashboardData(
       .eq('student_id', studentId)
       .order('created_at', { ascending: false })
       .limit(40),
+    supabase
+      .from('reduction_attendance_conflicts')
+      .select('*')
+      .eq('student_id', studentId)
+      .order('attendance_date', { ascending: false }),
+    supabase
+      .from('reduction_modification_history')
+      .select('*')
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false })
+      .limit(60),
+    supabase
+      .from('monthly_account_adjustments')
+      .select('*')
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('billing_cycles')
+      .select('*')
+      .order('billing_month', { ascending: false }),
+    supabase.rpc('get_my_reduction_credit_summary'),
   ]);
 
   if (accountsRes.error) throw new Error('Failed to load monthly account records.');
@@ -253,6 +289,7 @@ export async function fetchStudentDashboardData(
   return {
     currentMonthAccount,
     allMonthlyAccounts,
+    billingCycles: (cyclesRes.error ? [] : cyclesRes.data ?? []) as BillingCycleRecord[],
     reductionRequests: allRequests,
     reductionBatches,
     blockedDates: (blockedRes.error ? [] : blockedRes.data ?? []) as ReductionBlockedDateRecord[],
@@ -276,6 +313,19 @@ export async function fetchStudentDashboardData(
     attendanceAdjustments: (
       attAdjRes.error ? [] : attAdjRes.data ?? []
     ) as ReductionAttendanceAdjustmentRecord[],
+    attendanceConflicts: (
+      conflictsRes.error ? [] : conflictsRes.data ?? []
+    ) as ReductionAttendanceConflictRecord[],
+    reductionModificationHistory: (
+      modHistRes.error ? [] : modHistRes.data ?? []
+    ) as ReductionModificationHistoryRecord[],
+    accountAdjustments: (
+      acctAdjRes.error ? [] : acctAdjRes.data ?? []
+    ) as MonthlyAccountAdjustmentRecord[],
+    creditLifecycleSummary:
+      lifecycleRes.error || !lifecycleRes.data
+        ? null
+        : (lifecycleRes.data as ReductionCreditLifecycleSummary),
   };
 }
 
@@ -332,15 +382,43 @@ export async function requestReductionCancellation(params: {
   return data as ReductionRequestBatchRecord;
 }
 
+export async function cancelFutureReductionDatesStudent(params: {
+  requestIds: string[];
+  reason?: string;
+}): Promise<{
+  cancelled_count: number;
+  cancelled_dates: string[];
+  cancelled_credit_paise: number;
+}> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('student_cancel_reduction_dates', {
+    p_request_ids: params.requestIds,
+    p_reason: params.reason?.trim() || null,
+  });
+
+  if (error || !data) {
+    throw new Error(normalizeStudentRpcError(error));
+  }
+
+  return data as {
+    cancelled_count: number;
+    cancelled_dates: string[];
+    cancelled_credit_paise: number;
+  };
+}
+
 export async function markStudentNotificationsRead(
   notificationIds: string[]
 ): Promise<void> {
   if (notificationIds.length === 0) return;
   const supabase = requireSupabase();
-  await supabase
+  const { error } = await supabase
     .from('student_notifications')
     .update({ is_read: true })
     .in('id', notificationIds);
+  if (error) {
+    throw new Error(normalizeStudentRpcError(error));
+  }
 }
 
 export async function submitStudentReductionRequest(params: {
