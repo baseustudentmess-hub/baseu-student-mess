@@ -16,6 +16,7 @@
     "@fontsource/newsreader": "^5.2.5",
     "@supabase/supabase-js": "^2.120.0",
     "framer-motion": "^12.4.10",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

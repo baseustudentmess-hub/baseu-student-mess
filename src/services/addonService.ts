@@ -21,12 +21,16 @@ function normalizeAddonErr(err: unknown): string {
     err instanceof Error
       ? err.message
       : err && typeof err === 'object'
-      ? [
-          (err as { message?: unknown }).message,
-          (err as { details?: unknown }).details,
-        ]
-          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-          .join(' — ')
+      ? Array.from(
+          new Set(
+            [
+              (err as { message?: unknown }).message,
+              (err as { details?: unknown }).details,
+            ]
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map((v) => v.trim())
+          )
+        ).join(' — ')
       : String(err ?? '');
   return msg || 'Add-on operation failed.';
 }
@@ -621,4 +625,259 @@ export async function dispatchAddonRemindersAdmin(): Promise<number> {
   const { data, error } = await supabase.rpc('addon_dispatch_due_reminders');
   if (error) throw new Error(normalizeAddonErr(error));
   return Number(data ?? 0);
+}
+
+// ============================================================================
+// Phase 4: Dish Library, Faculty Directory, Manual UPI, QR Collection & Kitchen
+// ============================================================================
+
+export async function fetchAddonDishesAdmin(): Promise<import('../types/addon').AddonDishRecord[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('addon_dishes')
+    .select('*')
+    .order('is_active', { ascending: false })
+    .order('dish_name', { ascending: true });
+  if (error) throw new Error(normalizeAddonErr(error));
+  return (data ?? []) as import('../types/addon').AddonDishRecord[];
+}
+
+export async function upsertAddonDishAdmin(params: {
+  dishId?: string | null;
+  dishName: string;
+  description?: string;
+  ingredients?: string;
+  allergens?: string;
+  portionSize?: string;
+  unitOfSale?: string;
+  dietaryCategory: 'veg' | 'non_veg' | 'egg';
+  defaultPricePaise: number;
+  imageUrl?: string | null;
+}): Promise<import('../types/addon').AddonDishRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_upsert_dish', {
+    p_dish_id: params.dishId ?? null,
+    p_dish_name: params.dishName.trim(),
+    p_description: params.description ?? '',
+    p_ingredients: params.ingredients ?? '',
+    p_allergens: params.allergens ?? '',
+    p_portion_size: params.portionSize ?? '1 plate',
+    p_unit_of_sale: params.unitOfSale ?? 'plate',
+    p_dietary_category: params.dietaryCategory,
+    p_default_price_paise: Math.round(params.defaultPricePaise),
+    p_image_url: params.imageUrl ?? null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as import('../types/addon').AddonDishRecord;
+}
+
+export async function archiveAddonDishAdmin(dishId: string, archive: boolean): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.rpc('addon_admin_archive_dish', {
+    p_dish_id: dishId,
+    p_archive: archive,
+  });
+  if (error) throw new Error(normalizeAddonErr(error));
+}
+
+export async function fetchApprovedFacultyAdmin(): Promise<import('../types/addon').ApprovedFacultyRecord[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('approved_faculty_directory')
+    .select('*')
+    .order('is_active', { ascending: false })
+    .order('full_name', { ascending: true });
+  if (error) throw new Error(normalizeAddonErr(error));
+  return (data ?? []) as import('../types/addon').ApprovedFacultyRecord[];
+}
+
+export async function upsertApprovedFacultyAdmin(params: {
+  facultyId?: string | null;
+  fullName: string;
+  facultyCode: string;
+  department?: string;
+  universityEmail?: string;
+  isActive?: boolean;
+}): Promise<import('../types/addon').ApprovedFacultyRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_upsert_faculty', {
+    p_faculty_id: params.facultyId ?? null,
+    p_full_name: params.fullName.trim(),
+    p_faculty_code: params.facultyCode.trim().toUpperCase(),
+    p_department: params.department ?? '',
+    p_university_email: params.universityEmail?.trim() || null,
+    p_is_active: params.isActive ?? true,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as import('../types/addon').ApprovedFacultyRecord;
+}
+
+export async function updateAddonPaymentSettingsAdmin(params: {
+  paymentMode: import('../types/addon').AddonPaymentMode;
+  upiRecipientName?: string;
+  upiId?: string;
+  upiQrStoragePath?: string;
+  paymentInstructions?: string;
+  defaultBookingCloseIst?: string;
+}): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.rpc('addon_admin_update_payment_settings', {
+    p_payment_mode: params.paymentMode,
+    p_upi_recipient_name: params.upiRecipientName?.trim() || null,
+    p_upi_id: params.upiId?.trim() || null,
+    p_upi_qr_storage_path: params.upiQrStoragePath?.trim() || null,
+    p_payment_instructions: params.paymentInstructions?.trim() || null,
+    p_default_booking_close_ist: params.defaultBookingCloseIst || '19:30:00',
+  });
+  if (error) throw new Error(normalizeAddonErr(error));
+}
+
+export async function duplicateAddonListingAdmin(
+  listingId: string,
+  newServingDate: string
+): Promise<AddonListingRecord> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_duplicate_listing', {
+    p_listing_id: listingId,
+    p_new_serving_date: newServingDate,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as AddonListingRecord;
+}
+
+export async function verifyManualUpiAddonPaymentAdmin(params: {
+  paymentId: string;
+  decision: 'verify' | 'reject';
+  receivedAmountPaise?: number;
+  rejectionReason?: string;
+  adminNote?: string;
+}): Promise<{ status: string; exception_type?: string; qr_issued?: boolean; ticket_code?: string; receipt_number?: string }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_verify_manual_payment', {
+    p_payment_id: params.paymentId,
+    p_decision: params.decision,
+    p_received_amount_paise: params.receivedAmountPaise ?? null,
+    p_rejection_reason: params.rejectionReason ?? null,
+    p_admin_note: params.adminNote ?? null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as { status: string; exception_type?: string; qr_issued?: boolean; ticket_code?: string; receipt_number?: string };
+}
+
+export async function collectAddonTicketStaff(params: {
+  ticketLookup: string;
+  mode?: 'qr_scan' | 'manual_search';
+  deviceId?: string;
+}): Promise<import('../types/addon').AddonCollectionScanResult> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_collect_ticket', {
+    p_ticket_lookup: params.ticketLookup.trim(),
+    p_mode: params.mode ?? 'qr_scan',
+    p_device_id: params.deviceId ?? 'web-scanner',
+    p_client_recorded_at: null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as import('../types/addon').AddonCollectionScanResult;
+}
+
+export async function fetchAddonKitchenSummaryStaff(
+  servingDate?: string
+): Promise<{ serving_date: string; dishes: import('../types/addon').AddonKitchenSummaryDish[] }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_staff_get_kitchen_summary', {
+    p_serving_date: servingDate || null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as { serving_date: string; dishes: import('../types/addon').AddonKitchenSummaryDish[] };
+}
+
+export async function fetchAddonServingListAdmin(
+  servingDate?: string,
+  includePending = false
+): Promise<{ serving_date: string; include_pending: boolean; rows: import('../types/addon').AddonServingListRow[] }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_get_serving_list', {
+    p_serving_date: servingDate || null,
+    p_include_pending: includePending,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as { serving_date: string; include_pending: boolean; rows: import('../types/addon').AddonServingListRow[] };
+}
+
+export async function submitManualUpiAddonPayment(params: {
+  lines: Array<{ listing_id: string; quantity: number }>;
+  customerCategory: 'baseu_student' | 'baseu_teacher';
+  customerName: string;
+  identifier: string;
+  upiUtr: string;
+  proofStoragePath?: string | null;
+}): Promise<{
+  payment_id: string;
+  reservation_id: string;
+  reservation_code: string;
+  total_amount_paise: number;
+  payment_status: string;
+  hold_expires_at: string;
+  recovery_token: string;
+  notice: string;
+}> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_submit_manual_upi_payment', {
+    p_lines: params.lines,
+    p_customer_category: params.customerCategory,
+    p_customer_name: params.customerName.trim(),
+    p_identifier: params.identifier.trim().toUpperCase(),
+    p_upi_utr: params.upiUtr.trim(),
+    p_proof_storage_path: params.proofStoragePath ?? null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as {
+    payment_id: string;
+    reservation_id: string;
+    reservation_code: string;
+    total_amount_paise: number;
+    payment_status: string;
+    hold_expires_at: string;
+    recovery_token: string;
+    notice: string;
+  };
+}
+
+export async function resolveAddonPaymentExceptionAdmin(params: {
+  paymentId: string;
+  resolution: 'increase_stock_and_fulfil' | 'mark_refund_completed' | 'dismiss_with_note';
+  note: string;
+  refundRef?: string;
+}): Promise<{ status: string; qr_issued?: boolean; ticket_code?: string; receipt_number?: string }> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('addon_admin_resolve_payment_exception', {
+    p_payment_id: params.paymentId,
+    p_resolution: params.resolution,
+    p_note: params.note.trim(),
+    p_refund_ref: params.refundRef?.trim() || null,
+  });
+  if (error || !data) throw new Error(normalizeAddonErr(error));
+  return data as { status: string; qr_issued?: boolean; ticket_code?: string; receipt_number?: string };
+}
+
+export async function uploadAddonPaymentProof(
+  userId: string,
+  file: File
+): Promise<string> {
+  const supabase = requireSupabase();
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Only JPG, PNG, or WebP payment screenshots are allowed.');
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('Payment screenshot must be 2 MB or smaller.');
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
+  const path = `${userId}/addon_${Date.now()}_${safeName}`;
+  const { error } = await supabase.storage
+    .from('payment-proofs')
+    .upload(path, file, { contentType: file.type, upsert: false });
+  if (error) {
+    throw new Error(`Screenshot upload failed: ${error.message}`);
+  }
+  return path;
 }

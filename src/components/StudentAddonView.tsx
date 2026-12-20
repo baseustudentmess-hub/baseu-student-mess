@@ -36,19 +36,24 @@ import {
 import {
   acceptAddonCartChanges,
   createAddonPaymentOrder,
+  fetchPublicPublishedAddons,
   fetchStudentAddonPortalData,
   initiateAddonTransfer,
   respondAddonDateChangeStudent,
   respondAddonTransfer,
+  submitManualUpiAddonPayment,
+  uploadAddonPaymentProof,
   upsertAddonCartItem,
   verifyAddonPaymentCallback,
   type StudentAddonPortalData,
 } from '../services/addonService';
+import { generateQrDataUrl } from '../utils/qrCode';
 import type {
   AddonListingRecord,
   AddonMealCategory,
   AddonQrTicketRecord,
   AddonReceiptRecord,
+  PublicAddonCatalogPayload,
 } from '../types/addon';
 import type { AuthSession } from '../types/portal';
 import {
@@ -88,6 +93,14 @@ export const StudentAddonView: React.FC<StudentAddonViewProps> = ({ session }) =
   const [checkingOut, setCheckingOut] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [holdExpiresAt, setHoldExpiresAt] = useState<string | null>(null);
+  const [payMeta, setPayMeta] = useState<PublicAddonCatalogPayload | null>(null);
+  const [selectedPayMethod, setSelectedPayMethod] = useState<'manual_upi' | 'gateway'>('manual_upi');
+  const [manualUtr, setManualUtr] = useState('');
+  const [manualProofFile, setManualProofFile] = useState<File | null>(null);
+  const [pendingManualResult, setPendingManualResult] = useState<{
+    reservation_code: string;
+    notice: string;
+  } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // History filters
@@ -111,8 +124,12 @@ export const StudentAddonView: React.FC<StudentAddonViewProps> = ({ session }) =
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const payload = await fetchStudentAddonPortalData(session.userId);
+      const [payload, publicMeta] = await Promise.all([
+        fetchStudentAddonPortalData(session.userId),
+        fetchPublicPublishedAddons().catch(() => null),
+      ]);
       setData(payload);
+      if (publicMeta) setPayMeta(publicMeta);
     } catch (err) {
       showToast({
         tone: 'warning',
@@ -239,6 +256,69 @@ export const StudentAddonView: React.FC<StudentAddonViewProps> = ({ session }) =
     setCheckoutError(null);
     if (cartEvaluation.blockingCheckout || cartEvaluation.requiresReviewAcceptance) {
       setCheckoutError('Resolve cart alerts above before initiating checkout.');
+      return;
+    }
+
+    const activePayMode = payMeta?.addon_payment_mode ?? 'neither';
+    if (activePayMode === 'neither') {
+      setCheckoutError(
+        'Add-on checkout is temporarily unavailable until the committee activates an approved payment destination.'
+      );
+      return;
+    }
+
+    const useManualUpi =
+      activePayMode === 'manual_upi_only' ||
+      (activePayMode === 'both' && selectedPayMethod === 'manual_upi');
+
+    if (useManualUpi) {
+      const cleanUtr = manualUtr.replace(/[^A-Za-z0-9]/g, '');
+      if (cleanUtr.length < 8) {
+        setCheckoutError('Enter a valid 8–35 character UPI UTR / transaction reference.');
+        return;
+      }
+      setCheckingOut(true);
+      try {
+        let proofPath: string | null = null;
+        if (manualProofFile) {
+          proofPath = await uploadAddonPaymentProof(session.userId, manualProofFile);
+        }
+        const res = await submitManualUpiAddonPayment({
+          lines: cartItems.map((ci) => ({
+            listing_id: ci.listing_id,
+            quantity: ci.quantity,
+          })),
+          customerCategory: session.role === 'teacher' ? 'baseu_teacher' : 'baseu_student',
+          customerName: session.name,
+          identifier: session.identifier || session.email,
+          upiUtr: cleanUtr,
+          proofStoragePath: proofPath,
+        });
+        setPendingManualResult({
+          reservation_code: res.reservation_code,
+          notice: res.notice,
+        });
+        setHoldExpiresAt(res.hold_expires_at);
+        setManualUtr('');
+        setManualProofFile(null);
+        // Clear cart items after submitting manual UPI order
+        for (const ci of cartItems) {
+          await upsertAddonCartItem({ listingId: ci.listing_id, quantity: 0 }).catch(() => {});
+        }
+        await loadData();
+        setSubTab('reservations');
+        showToast({
+          tone: 'info',
+          title: 'Payment pending committee verification',
+          description: `Order ${res.reservation_code} submitted. QR ticket is issued only after verification.`,
+        });
+      } catch (err) {
+        setCheckoutError(
+          err instanceof Error ? err.message : 'Manual UPI submission failed.'
+        );
+      } finally {
+        setCheckingOut(false);
+      }
       return;
     }
 
@@ -873,27 +953,131 @@ export const StudentAddonView: React.FC<StudentAddonViewProps> = ({ session }) =
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-3 border-t border-[#142238]/10">
-                <div>
-                  <p className="text-xs text-[#5F6B78]">Grand Total (Single Transaction)</p>
-                  <p className="font-editorial text-3xl text-[#142238] tabular-nums">
-                    {formatINR(cartEvaluation.grandTotalPaise)}
+              {pendingManualResult && (
+                <div className="rounded-xl bg-[#EEF4EF] border border-[#9DBBA5] p-3.5 text-xs text-[#1D4A2E] space-y-1">
+                  <p className="font-semibold">
+                    Payment Pending Verification · {pendingManualResult.reservation_code}
                   </p>
+                  <p>{pendingManualResult.notice}</p>
                 </div>
-                <Button
-                  size="lg"
-                  variant="primary"
-                  loading={checkingOut}
-                  disabled={
-                    cartEvaluation.blockingCheckout ||
-                    cartEvaluation.requiresReviewAcceptance
-                  }
-                  onClick={handleCheckout}
-                  leftIcon={<CreditCard className="w-4 h-4" />}
-                >
-                  Pay {formatINR(cartEvaluation.grandTotalPaise)} &amp; Reserve
-                </Button>
-              </div>
+              )}
+
+              {!payMeta?.addon_payment_mode || payMeta.addon_payment_mode === 'neither' ? (
+                <div className="rounded-xl bg-[#FBF7EE] border border-[#C8AD7F]/50 p-3.5 text-xs text-[#6B5427]">
+                  Add-on payment collection is currently inactive until the committee enables an approved payment destination.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {payMeta.addon_payment_mode === 'both' && (
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPayMethod('manual_upi')}
+                        className={`px-3 py-2 rounded-xl border font-semibold cursor-pointer ${
+                          selectedPayMethod === 'manual_upi'
+                            ? 'bg-[#142238] text-white border-[#142238]'
+                            : 'bg-[#F7F7F3] text-[#34465D] border-[#142238]/10'
+                        }`}
+                      >
+                        Manual UPI QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPayMethod('gateway')}
+                        className={`px-3 py-2 rounded-xl border font-semibold cursor-pointer ${
+                          selectedPayMethod === 'gateway'
+                            ? 'bg-[#142238] text-white border-[#142238]'
+                            : 'bg-[#F7F7F3] text-[#34465D] border-[#142238]/10'
+                        }`}
+                      >
+                        Online Gateway
+                      </button>
+                    </div>
+                  )}
+
+                  {(payMeta.addon_payment_mode === 'manual_upi_only' ||
+                    (payMeta.addon_payment_mode === 'both' && selectedPayMethod === 'manual_upi')) && (
+                    <div className="p-4 rounded-xl bg-[#F7F7F3] border border-[#142238]/12 space-y-3">
+                      {payMeta.addon_upi_id && (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                          <img
+                            src={generateQrDataUrl(
+                              `upi://pay?pa=${encodeURIComponent(payMeta.addon_upi_id)}&pn=${encodeURIComponent(payMeta.addon_upi_recipient_name || COMMITTEE_NAME)}&am=${(cartEvaluation.grandTotalPaise / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent('BASEU Add-on Order')}`,
+                              120
+                            )}
+                            alt="Add-on Manual UPI QR"
+                            className="w-28 h-28 rounded-lg border border-[#142238]/10 bg-white shrink-0"
+                          />
+                          <div className="text-xs space-y-1">
+                            <p className="font-semibold text-[#142238]">
+                              {payMeta.addon_upi_recipient_name || 'BASEU Add-ons'}
+                            </p>
+                            <p className="font-mono text-[11px] text-[#34465D]">
+                              {payMeta.addon_upi_id}
+                            </p>
+                            <p className="font-semibold text-[#245235] tabular-nums">
+                              Exact payable amount: {formatINR(cartEvaluation.grandTotalPaise)}
+                            </p>
+                            {payMeta.addon_payment_instructions && (
+                              <p className="text-[11px] text-[#5F6B78]">
+                                {payMeta.addon_payment_instructions}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      <Input
+                        label="UPI UTR / Transaction Reference"
+                        placeholder="Enter 12-digit UTR after payment"
+                        value={manualUtr}
+                        onChange={(e) => setManualUtr(e.target.value)}
+                      />
+                      <label className="block text-xs text-[#34465D] space-y-1">
+                        <span className="font-medium">Payment Screenshot (optional, JPG/PNG/WebP, max 2 MB)</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => setManualProofFile(e.target.files?.[0] ?? null)}
+                          className="block w-full text-xs text-[#5F6B78]"
+                        />
+                        {manualProofFile && (
+                          <span className="text-[11px] text-[#245235]">
+                            Selected: {manualProofFile.name}
+                          </span>
+                        )}
+                      </label>
+                      <p className="text-[11px] text-[#8A6D3B] font-medium">
+                        Warning: Submitting a UTR or screenshot does NOT confirm your order. A collection QR ticket is issued only after committee verification.
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-3 border-t border-[#142238]/10">
+                    <div>
+                      <p className="text-xs text-[#5F6B78]">Grand Total (Single Transaction)</p>
+                      <p className="font-editorial text-3xl text-[#142238] tabular-nums">
+                        {formatINR(cartEvaluation.grandTotalPaise)}
+                      </p>
+                    </div>
+                    <Button
+                      size="lg"
+                      variant="primary"
+                      loading={checkingOut}
+                      disabled={
+                        cartEvaluation.blockingCheckout ||
+                        cartEvaluation.requiresReviewAcceptance
+                      }
+                      onClick={handleCheckout}
+                      leftIcon={<CreditCard className="w-4 h-4" />}
+                    >
+                      {payMeta.addon_payment_mode === 'manual_upi_only' ||
+                      (payMeta.addon_payment_mode === 'both' && selectedPayMethod === 'manual_upi')
+                        ? `Submit UPI Payment · ${formatINR(cartEvaluation.grandTotalPaise)}`
+                        : `Pay ${formatINR(cartEvaluation.grandTotalPaise)} & Reserve`}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

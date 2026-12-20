@@ -30,14 +30,15 @@ import {
   formatMealCategoryLabel,
 } from '../domain/addon';
 import { COMMITTEE_NAME, formatINR, formatShortDate } from '../domain/finance';
+import { generateQrDataUrl } from '../utils/qrCode';
 import {
   createAddonPaymentOrder,
   fetchPublicPublishedAddons,
   lookupPublicAddonOrder,
+  submitManualUpiAddonPayment,
   verifyAddonPaymentCallback,
 } from '../services/addonService';
 import type {
-  AddonCustomerCategory,
   AddonListingRecord,
   AddonMealCategory,
   AddonQrTicketRecord,
@@ -83,9 +84,18 @@ export const PublicAddonOrderingScreen: React.FC<
 
   // Customer identity inputs (no mandatory email or mobile fields)
   const [customerCategory, setCustomerCategory] =
-    useState<AddonCustomerCategory>('baseu_student');
+    useState<'baseu_student' | 'baseu_teacher'>('baseu_student');
   const [customerName, setCustomerName] = useState('');
   const [customerRegNo, setCustomerRegNo] = useState('');
+  const [manualUtr, setManualUtr] = useState('');
+  const [selectedPayMethod, setSelectedPayMethod] = useState<'manual_upi' | 'gateway'>('manual_upi');
+  const [pendingManualResult, setPendingManualResult] = useState<{
+    reservation_code: string;
+    total_amount_paise: number;
+    hold_expires_at: string;
+    recovery_token: string;
+    notice: string;
+  } | null>(null);
 
   // Date-wise shopping cart (strictly one serving date per checkout)
   const [selectedDate, setSelectedDate] = useState<string>('');
@@ -261,12 +271,60 @@ export const PublicAddonOrderingScreen: React.FC<
       setCheckoutError('Please enter your full name.');
       return;
     }
-    if (customerCategory === 'baseu_student' && customerRegNo.trim().length < 3) {
-      setCheckoutError('Registration number is required for BASEU students.');
+    if (customerRegNo.trim().length < 2) {
+      setCheckoutError(
+        customerCategory === 'baseu_student'
+          ? 'Registration number is required for BASEU students.'
+          : 'Approved faculty code is required for BASEU teachers.'
+      );
       return;
     }
     if (cartLines.length === 0) {
       setCheckoutError('Add at least one dish to your order.');
+      return;
+    }
+
+    const activePayMode = catalog?.addon_payment_mode ?? 'neither';
+    if (activePayMode === 'neither') {
+      setCheckoutError('Add-on ordering is temporarily unavailable for payment until the committee activates an approved destination.');
+      return;
+    }
+
+    const useManualUpi =
+      activePayMode === 'manual_upi_only' ||
+      (activePayMode === 'both' && selectedPayMethod === 'manual_upi');
+
+    if (useManualUpi) {
+      const cleanUtr = manualUtr.replace(/[^A-Za-z0-9]/g, '');
+      if (cleanUtr.length < 8) {
+        setCheckoutError('Enter a valid 8–35 character UPI UTR / transaction reference after paying.');
+        return;
+      }
+      setCheckingOut(true);
+      try {
+        const res = await submitManualUpiAddonPayment({
+          lines: cartLines.map((l) => ({ listing_id: l.listingId, quantity: l.quantity })),
+          customerCategory,
+          customerName: customerName.trim(),
+          identifier: customerRegNo.trim().toUpperCase(),
+          upiUtr: cleanUtr,
+          proofStoragePath: null,
+        });
+        setPendingManualResult(res);
+        setHoldExpiresAt(res.hold_expires_at);
+        setCartLines([]);
+        setManualUtr('');
+        await loadCatalog();
+        showToast({
+          tone: 'info',
+          title: 'Payment submitted for verification',
+          description: `Order ${res.reservation_code} is pending committee verification.`,
+        });
+      } catch (err) {
+        setCheckoutError(err instanceof Error ? err.message : 'Could not submit payment.');
+      } finally {
+        setCheckingOut(false);
+      }
       return;
     }
 
@@ -689,7 +747,7 @@ export const PublicAddonOrderingScreen: React.FC<
                       <button
                         type="button"
                         onClick={loadCatalog}
-                        className="inline-flex items-center gap-1 text-xs text-[#34465D] hover:text-[#142238] cursor-pointer"
+                        className="inline-flex items-center gap-1 text-xs text-[#34465D] hover:text-[#142238] cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         Live Stock
@@ -933,21 +991,23 @@ export const PublicAddonOrderingScreen: React.FC<
                     </h2>
                   </div>
 
-                  {/* Customer Category Selector */}
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                  {/* Customer Category Selector (BASEU Students & Verified Teachers ONLY) */}
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                     {(
                       [
                         { id: 'baseu_student', label: 'BASEU Student' },
                         { id: 'baseu_teacher', label: 'BASEU Teacher' },
-                        { id: 'external', label: 'External' },
                       ] as const
                     ).map((cat) => (
                       <button
                         key={cat.id}
                         type="button"
                         onClick={() => {
-                          setCustomerCategory(cat.id);
-                          setCheckoutError(null);
+                          if (customerCategory !== cat.id) {
+                            setCustomerCategory(cat.id);
+                            setCustomerRegNo('');
+                            setCheckoutError(null);
+                          }
                         }}
                         className={[
                           'px-2 py-2 rounded-xl border font-semibold transition-colors cursor-pointer text-center',
@@ -966,37 +1026,35 @@ export const PublicAddonOrderingScreen: React.FC<
                     placeholder={
                       customerCategory === 'baseu_student'
                         ? 'Enter registered student name'
-                        : customerCategory === 'baseu_teacher'
-                        ? 'Enter faculty full name'
-                        : 'Enter your full name'
+                        : 'Enter verified faculty full name'
                     }
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                   />
 
-                  {customerCategory === 'baseu_student' && (
-                    <Input
-                      label="University Registration Number"
-                      placeholder="e.g. 2401001"
-                      value={customerRegNo}
-                      onChange={(e) => setCustomerRegNo(e.target.value)}
-                    />
-                  )}
+                  <Input
+                    label={
+                      customerCategory === 'baseu_student'
+                        ? 'University Registration Number'
+                        : 'Approved Faculty Code'
+                    }
+                    placeholder={
+                      customerCategory === 'baseu_student'
+                        ? 'e.g. 2401001'
+                        : 'e.g. FAC-ECON-01'
+                    }
+                    value={customerRegNo}
+                    onChange={(e) => setCustomerRegNo(e.target.value)}
+                  />
 
                   <div className="p-3 rounded-xl bg-[#F7F7F3] border border-[#142238]/8 text-[11px] text-[#5F6B78] leading-relaxed">
-                    {customerCategory === 'baseu_student' && (
+                    {customerCategory === 'baseu_student' ? (
                       <span>
-                        No login required. Verified BASEU student orders sync automatically to your Portal Purchase History after payment.
+                        Eligible BASEU students only. Verified orders sync to your Portal Purchase History after payment confirmation.
                       </span>
-                    )}
-                    {customerCategory === 'baseu_teacher' && (
+                    ) : (
                       <span>
-                        No login required. Unique verified faculty names sync automatically to your BASEU Portal; uncertain matches receive a direct Order Access Code.
-                      </span>
-                    )}
-                    {customerCategory === 'external' && (
-                      <span>
-                        No account, email, or phone number required. After payment you will receive an Order ID and Secure Access Code for your ticket &amp; receipt.
+                        Teachers must match an active entry in the committee&apos;s Approved Faculty Directory.
                       </span>
                     )}
                   </div>
@@ -1088,19 +1146,98 @@ export const PublicAddonOrderingScreen: React.FC<
                     </div>
                   )}
 
-                  <Button
-                    type="submit"
-                    fullWidth
-                    size="lg"
-                    loading={checkingOut}
-                    disabled={cartLines.length === 0}
-                  >
-                    Pay Now · {formatINR(cartGrandTotalPaise)}
-                  </Button>
+                  {pendingManualResult && (
+                    <div className="p-4 rounded-xl bg-[#EEF4EF] border border-[#9DBBA5] text-xs text-[#1D4A2E] space-y-1.5">
+                      <div className="font-semibold">Payment Pending Verification · {pendingManualResult.reservation_code}</div>
+                      <p>{pendingManualResult.notice}</p>
+                      <div className="font-mono text-[10px] break-all bg-white/80 rounded p-2 border border-[#9DBBA5]/50">
+                        Recovery Token (save privately): {pendingManualResult.recovery_token}
+                      </div>
+                    </div>
+                  )}
+
+                  {catalog?.addon_payment_mode === 'neither' || !catalog?.addon_payment_mode ? (
+                    <div className="p-3 rounded-xl bg-[#FBF7EE] border border-[#C8AD7F]/50 text-xs text-[#6B5427]">
+                      Ordering is temporarily unavailable for payment. Please check back once the committee activates an approved payment destination.
+                    </div>
+                  ) : (
+                    <>
+                      {catalog.addon_payment_mode === 'both' && (
+                        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPayMethod('manual_upi')}
+                            className={`px-2 py-2 rounded-xl border font-semibold cursor-pointer ${selectedPayMethod === 'manual_upi' ? 'bg-[#142238] text-white border-[#142238]' : 'bg-[#F7F7F3] text-[#34465D] border-[#142238]/10'}`}
+                          >
+                            Manual UPI QR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPayMethod('gateway')}
+                            className={`px-2 py-2 rounded-xl border font-semibold cursor-pointer ${selectedPayMethod === 'gateway' ? 'bg-[#142238] text-white border-[#142238]' : 'bg-[#F7F7F3] text-[#34465D] border-[#142238]/10'}`}
+                          >
+                            Online Gateway
+                          </button>
+                        </div>
+                      )}
+
+                      {(catalog.addon_payment_mode === 'manual_upi_only' ||
+                        (catalog.addon_payment_mode === 'both' && selectedPayMethod === 'manual_upi')) &&
+                        cartLines.length > 0 && (
+                          <div className="p-3.5 rounded-xl bg-[#F7F7F3] border border-[#142238]/12 space-y-3">
+                            {catalog.addon_upi_id && (
+                              <div className="flex items-center gap-3">
+                                <img
+                                  src={generateQrDataUrl(
+                                    `upi://pay?pa=${encodeURIComponent(catalog.addon_upi_id)}&pn=${encodeURIComponent(catalog.addon_upi_recipient_name || COMMITTEE_NAME)}&am=${(cartGrandTotalPaise / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent('BASEU Add-on Order')}`,
+                                    112
+                                  )}
+                                  alt="Add-on Manual UPI QR"
+                                  className="w-28 h-28 rounded-lg border border-[#142238]/10 bg-white shrink-0"
+                                />
+                                <div className="text-[11px] space-y-1 min-w-0">
+                                  <div className="font-semibold text-[#142238]">{catalog.addon_upi_recipient_name || 'BASEU Add-ons'}</div>
+                                  <div className="font-mono text-[10px] break-all text-[#34465D]">{catalog.addon_upi_id}</div>
+                                  <div className="font-semibold text-[#245235] tabular-nums">Exact amount: {formatINR(cartGrandTotalPaise)}</div>
+                                </div>
+                              </div>
+                            )}
+                            {catalog.addon_payment_instructions && (
+                              <p className="text-[11px] text-[#5F6B78]">{catalog.addon_payment_instructions}</p>
+                            )}
+                            <Input
+                              label="UPI UTR / Transaction Reference"
+                              placeholder="Enter 12-digit UTR after payment"
+                              value={manualUtr}
+                              onChange={(e) => setManualUtr(e.target.value)}
+                            />
+                            <p className="text-[11px] text-[#5F6B78]">
+                              UTR reference is required for bank matching. Optional screenshot upload is available after signing in to the Student Portal.
+                            </p>
+                            <p className="text-[10px] text-[#8A6D3B] font-medium">
+                              Warning: Submitting a UTR is NOT an order confirmation. Your QR ticket is issued only after committee verification.
+                            </p>
+                          </div>
+                        )}
+
+                      <Button
+                        type="submit"
+                        fullWidth
+                        size="lg"
+                        loading={checkingOut}
+                        disabled={cartLines.length === 0}
+                      >
+                        {catalog.addon_payment_mode === 'manual_upi_only' ||
+                        (catalog.addon_payment_mode === 'both' && selectedPayMethod === 'manual_upi')
+                          ? `Submit UPI Payment · ${formatINR(cartGrandTotalPaise)}`
+                          : `Pay Now · ${formatINR(cartGrandTotalPaise)}`}
+                      </Button>
+                    </>
+                  )}
 
                   <p className="text-[11px] text-[#5F6B78] text-center flex items-center justify-center gap-1">
                     <Clock className="w-3 h-3" />
-                    Clicking Pay Now holds stock for 5 minutes during verification.
+                    5-minute stock hold starts on submission. No refund on confirmed customer cancellations or uncollected meals.
                   </p>
                 </form>
               </div>

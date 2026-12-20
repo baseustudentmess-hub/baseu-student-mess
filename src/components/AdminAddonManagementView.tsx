@@ -45,6 +45,13 @@ import {
   isAddonOrderSuccessfullyPaid,
 } from '../domain/addon';
 import { generateQrDataUrl } from '../utils/qrCode';
+import {
+  AddonDishLibraryPanel,
+  AddonKitchenPrepPanel,
+  AddonPaymentVerificationPanel,
+  AddonQrCollectionScannerPanel,
+  AddonReceptionQrPosterPanel,
+} from './AdminAddonOperationsSuite';
 import { COMMITTEE_NAME, formatINR, formatShortDate } from '../domain/finance';
 import {
   adjustAddonStockAdmin,
@@ -128,7 +135,7 @@ export const AdminAddonManagementView: React.FC<AdminAddonManagementViewProps> =
       title,
       description,
     });
-  const [tab, setTab] = useState<'calendar' | 'bookings' | 'analytics' | 'settings'>('calendar');
+  const [tab, setTab] = useState<'calendar' | 'dish_library' | 'bookings' | 'payments' | 'collection' | 'kitchen' | 'reception_qr' | 'analytics' | 'settings'>('calendar');
   const [selectedReceipt, setSelectedReceipt] = useState<AddonReceiptRecord | null>(null);
 
   // Calendar navigation & date filter
@@ -1227,9 +1234,14 @@ export const AdminAddonManagementView: React.FC<AdminAddonManagementViewProps> =
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-[#142238]/10 pb-3">
         {[
-          { id: 'calendar', label: 'Calendar & Dishes', icon: <Calendar className="w-3.5 h-3.5" /> },
+          { id: 'calendar', label: 'Calendar & Listings', icon: <Calendar className="w-3.5 h-3.5" /> },
+          { id: 'dish_library', label: 'Dish Library & Faculty', icon: <Plus className="w-3.5 h-3.5" /> },
           { id: 'bookings', label: 'Orders & Serving List', icon: <Gift className="w-3.5 h-3.5" /> },
-          { id: 'analytics', label: 'Analytics, Payments & Reports', icon: <TrendingUp className="w-3.5 h-3.5" /> },
+          { id: 'payments', label: 'Payment Verification', icon: <ShieldAlert className="w-3.5 h-3.5" /> },
+          { id: 'collection', label: 'QR Collection', icon: <QrCode className="w-3.5 h-3.5" /> },
+          { id: 'kitchen', label: 'Kitchen Prep', icon: <RefreshCw className="w-3.5 h-3.5" /> },
+          { id: 'reception_qr', label: 'Reception QR', icon: <Printer className="w-3.5 h-3.5" /> },
+          { id: 'analytics', label: 'Analytics & Reports', icon: <TrendingUp className="w-3.5 h-3.5" /> },
           { id: 'settings', label: 'Settings & Audit', icon: <Settings className="w-3.5 h-3.5" /> },
         ].map((t) => (
           <button
@@ -2028,7 +2040,11 @@ export const AdminAddonManagementView: React.FC<AdminAddonManagementViewProps> =
                           {formatShortDate(p.created_at)}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-[#142238]">
-                          <div>{p.gateway_order_id ?? 'COMPLIMENTARY'}</div>
+                          <div>
+                            {p.payment_channel === 'manual_upi' && p.upi_utr
+                              ? `UTR: ${p.upi_utr}`
+                              : p.gateway_order_id ?? (p.is_complimentary ? 'COMPLIMENTARY' : 'PENDING')}
+                          </div>
                           {p.gateway_payment_id && (
                             <div className="text-[#5F6B78]">{p.gateway_payment_id}</div>
                           )}
@@ -2085,6 +2101,14 @@ export const AdminAddonManagementView: React.FC<AdminAddonManagementViewProps> =
       )}
 
       {/* TAB 4: SETTINGS & AUDIT */}
+      {tab === 'dish_library' && <AddonDishLibraryPanel />}
+      {tab === 'payments' && (
+        <AddonPaymentVerificationPanel payments={payments} onRefresh={onRefresh} />
+      )}
+      {tab === 'collection' && <AddonQrCollectionScannerPanel />}
+      {tab === 'kitchen' && <AddonKitchenPrepPanel />}
+      {tab === 'reception_qr' && <AddonReceptionQrPosterPanel />}
+
       {tab === 'settings' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form

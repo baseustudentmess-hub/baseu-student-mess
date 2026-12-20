@@ -106,6 +106,15 @@ export interface AddonPaymentRecord {
   customer_reg_no?: string | null;
   order_source?: AddonOrderSource;
   override_reason: string | null;
+  payment_channel?: 'gateway' | 'manual_upi' | 'complimentary';
+  upi_utr?: string | null;
+  proof_storage_path?: string | null;
+  payment_destination_id?: string | null;
+  payment_destination_label?: string | null;
+  rejection_reason?: string | null;
+  exception_type?: 'late_no_stock' | 'amount_mismatch' | 'duplicate_utr' | 'fulfilment_failure' | null;
+  exception_status?: 'none' | 'open' | 'resolved_fulfilled' | 'resolved_refunded' | 'resolved_dismissed';
+  exception_note?: string | null;
   paid_at: string | null;
   created_at: string;
   updated_at: string;
@@ -302,6 +311,12 @@ export interface OfflineCollectionPendingItem {
 export interface PublicAddonCatalogPayload {
   public_ordering_enabled: boolean;
   limited_threshold: number;
+  addon_payment_mode?: AddonPaymentMode;
+  addon_payment_destination_id?: string;
+  addon_upi_recipient_name?: string | null;
+  addon_upi_id?: string | null;
+  addon_upi_qr_storage_path?: string | null;
+  addon_payment_instructions?: string | null;
   listings: AddonListingRecord[];
 }
 
@@ -309,4 +324,71 @@ export interface PublicOrderLookupResponse {
   reservation: AddonReservationRecord;
   receipt: AddonReceiptRecord | null;
   tickets: AddonQrTicketRecord[];
+}
+
+export type AddonPaymentMode = 'gateway_only' | 'manual_upi_only' | 'both' | 'neither';
+
+export interface AddonDishRecord {
+  id: string;
+  dish_name: string;
+  description: string;
+  ingredients: string;
+  allergens: string;
+  portion_size: string;
+  unit_of_sale: string;
+  dietary_category: AddonDietaryCategory;
+  default_price_paise: number;
+  image_url: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovedFacultyRecord {
+  id: string;
+  full_name: string;
+  faculty_code: string;
+  department: string;
+  university_email: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AddonKitchenSummaryDish {
+  listing_id: string;
+  dish_name: string;
+  meal_category: AddonMealCategory;
+  dietary_category: AddonDietaryCategory;
+  portion_size: string;
+  total_stock: number;
+  confirmed_qty: number;
+  held_qty: number;
+  remaining_stock: number;
+  collected_qty: number;
+  collection_starts_at: string;
+  collection_ends_at: string;
+}
+
+export interface AddonServingListRow {
+  reservation_code: string;
+  customer_name: string;
+  dish_name: string;
+  quantity: number;
+  meal_category: AddonMealCategory;
+  order_status: AddonReservationStatus;
+  payment_status: string;
+  is_guaranteed_fulfilment: boolean;
+  is_collected: boolean;
+  collection_starts_at: string;
+  collection_ends_at: string;
+}
+
+export interface AddonCollectionScanResult {
+  ticket: AddonQrTicketRecord;
+  reservation: AddonReservationRecord;
+  holder?: {
+    full_name?: string;
+    student_roll_no?: string;
+    role?: string;
+  };
 }
