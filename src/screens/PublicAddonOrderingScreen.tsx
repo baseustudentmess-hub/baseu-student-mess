@@ -439,7 +439,7 @@ export const PublicAddonOrderingScreen: React.FC<
       <header className="sticky top-0 z-30 bg-[#142238] text-white border-b border-white/10">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/15 text-[#C8AD7F] font-editorial font-semibold text-base flex items-center justify-center">
+            <div className="w-9 h-9 shrink-0 rounded-xl bg-white/10 border border-white/15 text-[#C8AD7F] font-editorial font-semibold text-base flex items-center justify-center">
               B
             </div>
             <div>
@@ -488,6 +488,7 @@ export const PublicAddonOrderingScreen: React.FC<
             <button
               type="button"
               onClick={() => onNavigate('/')}
+              aria-label="Sign in to BASEU Mess Portal"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white/85 hover:text-white bg-white/10 hover:bg-white/15 cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5" />

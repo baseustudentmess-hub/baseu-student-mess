@@ -1599,3 +1599,81 @@ export interface MonthlyStatementPayload {
   representative_benefits: RepresentativeBenefitTransactionRecord[];
   month_approved_absences?: ReductionRequestRecord[];
 }
+
+export interface BillingReadinessStudentRow {
+  student_id: string;
+  full_name: string;
+  roll_no: string;
+  batch_id: string | null;
+  batch_name: string;
+  is_monthly_rep: boolean;
+  account_exists: boolean;
+  pending_days: number;
+  approved_eligible_days: number;
+  held_conflict_days: number;
+  gross_rep_benefit_paise: number;
+  gross_reduction_paise: number;
+  applied_rep_benefit_paise: number;
+  applied_reduction_paise: number;
+  excess_forfeited_paise: number;
+  expected_fixed_paise: number;
+  base_wallet_paise: number;
+  expected_net_wallet_paise: number;
+  expected_net_total_paise: number;
+}
+
+export interface BillingReadinessBatchRow {
+  batch_id: string | null;
+  batch_name: string;
+  student_count: number;
+  rep_count: number;
+  pending_days: number;
+  approved_eligible_days: number;
+  held_conflict_days: number;
+  expected_fixed_paise: number;
+  base_wallet_paise: number;
+  applied_rep_benefit_paise: number;
+  applied_reduction_paise: number;
+  excess_forfeited_paise: number;
+  expected_net_wallet_paise: number;
+  expected_net_total_paise: number;
+}
+
+export interface BillingReadinessPreviewPayload {
+  is_read_only_simulation: boolean;
+  simulated_at: string;
+  billing_month: string;
+  settlement_month: string;
+  first_automated_billing_month: string;
+  is_before_first_automated_month: boolean;
+  pg_cron_installed: boolean;
+  pg_cron_active: boolean;
+  fee_config: {
+    fixed_charge_paise: number;
+    monthly_meal_allocation_paise: number;
+    daily_meal_price_paise: number;
+    total_monthly_fee_paise: number;
+    effective_from: string | null;
+  };
+  summary: {
+    total_active_students: number;
+    eligible_students: number;
+    inactive_students: number;
+    registered_mess_reps: number;
+    active_monthly_reps: number;
+    existing_accounts_count: number;
+    pending_reduction_apps: number;
+    approved_provisional_days: number;
+    approved_provisional_paise: number;
+    unresolved_attendance_conflicts: number;
+    expected_fixed_paise: number;
+    expected_wallet_paise: number;
+    expected_rep_benefit_paise: number;
+    expected_reduction_credit_paise: number;
+    expected_excess_forfeited_paise: number;
+    expected_net_wallet_paise: number;
+    expected_net_billing_paise: number;
+  };
+  batches: BillingReadinessBatchRow[];
+  students: BillingReadinessStudentRow[];
+}

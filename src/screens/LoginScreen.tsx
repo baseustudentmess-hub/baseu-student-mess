@@ -344,7 +344,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <div className="relative z-10 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-white/[0.08] border border-[#C8AD7F]/40 flex items-center justify-center font-editorial text-xl font-semibold text-[#C8AD7F]">
+            <div className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.08] border border-[#C8AD7F]/40 flex items-center justify-center font-editorial text-xl font-semibold text-[#C8AD7F]">
               B
             </div>
             <div>

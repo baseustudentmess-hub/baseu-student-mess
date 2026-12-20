@@ -956,6 +956,28 @@ export async function reopenBillingMonthAdmin(params: {
   return data as BillingCycleRecord;
 }
 
+export async function fetchBillingReadinessPreviewAdmin(
+  billingMonth?: string
+): Promise<import('../types/portal').BillingReadinessPreviewPayload> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_preview_monthly_billing_readiness', {
+    p_billing_month: billingMonth || null,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return data as import('../types/portal').BillingReadinessPreviewPayload;
+}
+
+export async function setFirstAutomatedBillingMonthAdmin(
+  billingMonth: string
+): Promise<string> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc('admin_set_first_automated_billing_month', {
+    p_billing_month: billingMonth,
+  });
+  if (error || !data) throw new Error(normalizeAdminError(error));
+  return String(data);
+}
+
 export async function fetchKitchenPlanningAdmin(params?: {
   targetDate?: string;
   daysAhead?: number;

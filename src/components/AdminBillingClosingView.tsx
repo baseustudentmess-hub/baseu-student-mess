@@ -27,6 +27,7 @@ import {
   reopenBillingMonthAdmin,
   runMonthlyCronPipelineAdmin,
 } from '../services/adminService';
+import { AdminBillingReadinessPanel } from './AdminBillingReadinessPanel';
 import type {
   AdminPaymentView,
   BillingCycleRecord,
@@ -200,6 +201,8 @@ export const AdminBillingClosingView: React.FC<AdminBillingClosingViewProps> = (
 
   return (
     <div className="space-y-6">
+      <AdminBillingReadinessPanel />
+
       {/* Month-End Automation & Scheduled Job Status */}
       <div className="rounded-2xl bg-white border border-[#142238]/10 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
